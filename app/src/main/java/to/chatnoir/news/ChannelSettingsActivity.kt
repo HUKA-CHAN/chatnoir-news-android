@@ -22,20 +22,25 @@ class ChannelSettingsActivity : AppCompatActivity() {
         entries = Channels.loadState(this).toMutableList()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Ui.BACKGROUND)
             setPadding(dp(16), dp(16), dp(16), 0)
         }
         root.addView(TextView(this).apply {
             text = "チャンネルの管理"
             textSize = 20f
+            setTextColor(Ui.NAVY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
             text = "チェックを外すとタブに表示されません。↑↓で並び替えます。"
             textSize = 13f
+            setTextColor(Ui.TEXT_SUB)
             setPadding(0, dp(4), 0, dp(8))
         })
         val listView = ListView(this).apply {
             adapter = this@ChannelSettingsActivity.adapter
+            divider = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            dividerHeight = dp(8)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
@@ -59,7 +64,8 @@ class ChannelSettingsActivity : AppCompatActivity() {
             val entry = entries[position]
             val row = LinearLayout(this@ChannelSettingsActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                background = Ui.roundedRect(this@ChannelSettingsActivity, Ui.CARD, 10, Ui.DIVIDER)
+                setPadding(dp(12), dp(8), dp(8), dp(8))
             }
             val checkBox = CheckBox(this@ChannelSettingsActivity).apply {
                 isChecked = entry.enabled

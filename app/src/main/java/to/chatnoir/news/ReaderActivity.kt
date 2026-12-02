@@ -2,6 +2,7 @@ package to.chatnoir.news
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -9,12 +10,15 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** 記事本文を広告なしで読むリーダー画面。本文が取れない場合は元記事への導線を出す。 */
@@ -25,7 +29,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private lateinit var progress: ProgressBar
     private lateinit var titleView: TextView
-    private lateinit var metaView: TextView
+    private lateinit var sourceChip: TextView
+    private lateinit var dateView: TextView
     private lateinit var contentContainer: LinearLayout
     private lateinit var openOriginalButton: Button
 
@@ -36,26 +41,49 @@ class ReaderActivity : AppCompatActivity() {
         val link = intent.getStringExtra(EXTRA_LINK).orEmpty()
         val fallbackTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         val source = intent.getStringExtra(EXTRA_SOURCE).orEmpty()
+        val pubDate = intent.getStringExtra(EXTRA_PUBDATE).orEmpty()
         articleUrl = link
-        setContentView(buildLayout(fallbackTitle, source))
+        setContentView(buildLayout(fallbackTitle, source, pubDate))
         loadArticle(link, fallbackTitle)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun buildLayout(fallbackTitle: String, source: String): View {
+    private fun buildLayout(fallbackTitle: String, source: String, pubDate: String): View {
         titleView = TextView(this).apply {
             text = fallbackTitle
-            textSize = 18f
+            textSize = 22f
+            setTextColor(Ui.TEXT_MAIN)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setLineSpacing(0f, 1.2f)
         }
-        metaView = TextView(this).apply {
+        sourceChip = TextView(this).apply {
+            Ui.styleChip(this)
             text = source
-            textSize = 13f
-            setPadding(0, dp(4), 0, dp(8))
+            visibility = if (source.isBlank()) View.GONE else View.VISIBLE
+        }
+        dateView = TextView(this).apply {
+            text = formatPubDate(pubDate)
+            textSize = 12f
+            setTextColor(Ui.TEXT_SUB)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(8), 0, 0, 0) }
+        }
+        val metaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+            addView(sourceChip)
+            addView(dateView)
         }
         openOriginalButton = Button(this).apply {
             text = "元の記事を開く"
+            setTextColor(Color.WHITE)
+            background = Ui.roundedRect(this@ReaderActivity, Ui.NAVY, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(14), 0, 0) }
             setOnClickListener {
                 val intent = Intent(this@ReaderActivity, WebViewActivity::class.java).apply {
                     putExtra(WebViewActivity.EXTRA_URL, articleUrl)
@@ -65,25 +93,41 @@ class ReaderActivity : AppCompatActivity() {
         }
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, dp(24))
+            setPadding(0, dp(12), 0, dp(8))
         }
         progress = ProgressBar(this).apply {
             setPadding(0, dp(24), 0, dp(24))
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = Ui.roundedRect(this@ReaderActivity, Ui.CARD, 12, Ui.DIVIDER)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) }
             addView(titleView)
-            addView(metaView)
+            addView(metaRow)
             addView(openOriginalButton)
             addView(progress)
             addView(contentContainer)
         }
         return ScrollView(this).apply {
+            setBackgroundColor(Ui.BACKGROUND)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
             addView(column)
+        }
+    }
+
+    private fun formatPubDate(raw: String): String {
+        if (raw.isBlank()) return ""
+        return try {
+            val parser = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
+            val date = parser.parse(raw) ?: return raw
+            SimpleDateFormat("yyyy/M/d HH:mm", Locale.JAPAN).format(date)
+        } catch (e: Exception) {
+            raw
         }
     }
 
@@ -120,7 +164,8 @@ class ReaderActivity : AppCompatActivity() {
         contentContainer.addView(TextView(this).apply {
             this.text = text
             textSize = 16f
-            setLineSpacing(0f, 1.4f)
+            setTextColor(Ui.TEXT_MAIN)
+            setLineSpacing(0f, 1.5f)
             setPadding(0, dp(6), 0, dp(6))
         })
     }
@@ -130,6 +175,7 @@ class ReaderActivity : AppCompatActivity() {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE // 読み込めた場合だけ表示する
+            Ui.applyRoundedClip(this, 12)
         }
         contentContainer.addView(imageView)
         ThumbnailLoader.loadImage(this, imageUrl) { bitmap ->

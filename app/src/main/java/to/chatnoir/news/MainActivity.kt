@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
 import android.location.Geocoder
 import android.location.Location
@@ -38,7 +39,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tabContainer: LinearLayout
     private lateinit var weatherCard: LinearLayout
+    private lateinit var weatherSymbol: TextView
     private lateinit var weatherTitle: TextView
+    private lateinit var weatherTemp: TextView
     private lateinit var weatherDetail: TextView
     private lateinit var weatherHours: TextView
     private lateinit var swipeRefresh: SwipeRefreshLayout
@@ -80,57 +83,121 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun headerButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        setBackgroundColor(Color.TRANSPARENT)
+        minWidth = 0
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setOnClickListener { onClick() }
+    }
+
     private fun buildLayout(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(0))
+            setBackgroundColor(Ui.BACKGROUND)
         }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // アプリ名ヘッダー（濃紺バー＋白文字）
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Ui.NAVY)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(8), dp(10))
+        }
         header.addView(TextView(this).apply {
             text = "CHATNOIRニュース"
             textSize = 20f
+            setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        header.addView(Button(this).apply {
-            text = "更新"
-            setOnClickListener { currentChannel?.let { loadChannel(it, force = true) } }
-        })
-        header.addView(Button(this).apply {
-            text = "設定"
-            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+        header.addView(headerButton("更新") { currentChannel?.let { loadChannel(it, force = true) } })
+        header.addView(headerButton("設定") {
+            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
         })
         root.addView(header)
 
+        // チャンネルタブ（白背景、選択中はアクセント色のピル）
         tabContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val tabScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Ui.CARD)
             addView(tabContainer)
         }
         root.addView(tabScroll)
+        root.addView(View(this).apply {
+            setBackgroundColor(Ui.DIVIDER)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        })
 
-        weatherTitle = TextView(this).apply { textSize = 16f; setTypeface(typeface, Typeface.BOLD) }
-        weatherDetail = TextView(this).apply { textSize = 14f }
-        weatherHours = TextView(this).apply { textSize = 12f }
+        // 天気カード（青系グラデーション）
+        weatherSymbol = TextView(this).apply {
+            textSize = 44f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(14), 0) }
+        }
+        weatherTitle = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        weatherTemp = TextView(this).apply {
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        weatherDetail = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Ui.WEATHER_TEXT_SUB)
+        }
+        weatherHours = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Ui.WEATHER_TEXT_SUB)
+            setPadding(0, dp(8), 0, 0)
+        }
+        val weatherTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(weatherTitle)
+            addView(weatherTemp)
+            addView(weatherDetail)
+        }
+        val weatherRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(weatherSymbol)
+            addView(weatherTexts)
+        }
         weatherCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = Ui.weatherGradient(this@MainActivity, 16)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             visibility = View.GONE
-            addView(weatherTitle)
-            addView(weatherDetail)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), dp(12), dp(12), 0) }
+            addView(weatherRow)
             addView(weatherHours)
         }
         root.addView(weatherCard)
 
         statusText = TextView(this).apply {
             textSize = 13f
+            setTextColor(Ui.TEXT_SUB)
             visibility = View.GONE
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         root.addView(statusText)
 
-        listView = ListView(this)
+        listView = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+        }
         swipeRefresh = SwipeRefreshLayout(this).apply {
+            setColorSchemeColors(Ui.ACCENT, Ui.NAVY)
             addView(listView)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -153,8 +220,11 @@ class MainActivity : AppCompatActivity() {
             val tab = TextView(this).apply {
                 text = channel.name
                 textSize = 15f
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(14), dp(6), dp(14), dp(6))
                 gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(4), dp(8), dp(4), dp(8)) }
                 setOnClickListener { selectChannel(channel) }
                 tag = channel.id
             }
@@ -169,13 +239,15 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until tabContainer.childCount) {
             val tab = tabContainer.getChildAt(i) as TextView
             val selected = tab.tag == channel.id
-            tab.setTypeface(tab.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-            tab.setTextColor(
-                ContextCompat.getColor(
-                    this,
-                    if (selected) android.R.color.holo_blue_dark else android.R.color.darker_gray
-                )
-            )
+            if (selected) {
+                tab.background = Ui.roundedRect(this, Ui.ACCENT, 20)
+                tab.setTextColor(Color.WHITE)
+                tab.setTypeface(tab.typeface, Typeface.BOLD)
+            } else {
+                tab.background = null
+                tab.setTextColor(Ui.TEXT_SUB)
+                tab.setTypeface(tab.typeface, Typeface.NORMAL)
+            }
         }
         weatherCard.visibility = if (channel.id == "top") View.VISIBLE else View.GONE
         if (channel.id == "top" && !weatherLoaded) loadWeather()
@@ -233,6 +305,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadWeather() {
         weatherLoaded = true
         weatherTitle.text = "天気"
+        weatherSymbol.text = ""
+        weatherTemp.text = ""
         weatherDetail.text = "取得中…"
         weatherHours.text = ""
         val granted = ContextCompat.checkSelfPermission(
@@ -359,21 +433,35 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post {
                 if (weather == null) {
                     weatherTitle.text = "$placeName の天気"
+                    weatherSymbol.text = ""
+                    weatherTemp.text = ""
                     weatherDetail.text = "天気を取得できませんでした"
                     weatherHours.text = ""
                     return@post
                 }
                 weatherTitle.text = "$placeName の天気"
+                weatherSymbol.text = weatherSymbol(weather.condition)
+                weatherTemp.text = "${WeatherFetcher.formatTemp(weather.temp)}℃"
                 val precip = weather.precipProbMax?.let { "降水確率 最大${it}%" } ?: "降水確率 --"
                 weatherDetail.text =
-                    "${weather.condition} ${WeatherFetcher.formatTemp(weather.temp)}℃" +
-                        "（最高 ${WeatherFetcher.formatTemp(weather.high)}℃ / 最低 ${WeatherFetcher.formatTemp(weather.low)}℃、$precip）"
+                    "${weather.condition}　" +
+                        "最高 ${WeatherFetcher.formatTemp(weather.high)}℃ / 最低 ${WeatherFetcher.formatTemp(weather.low)}℃　$precip"
                 weatherHours.text = weather.hours.joinToString("　") { hour ->
                     val prob = hour.precipProb?.let { " ${it}%" } ?: ""
                     "${hour.label} ${WeatherFetcher.formatTemp(hour.temp)}℃$prob"
                 }
             }
         }
+    }
+
+    /** 天気の状態ラベルから大きな記号を選ぶ。 */
+    private fun weatherSymbol(condition: String): String = when {
+        condition.contains("雷") -> "⚡"
+        condition.contains("雪") -> "❄"
+        condition.contains("雨") -> "☂"
+        condition.contains("晴") -> "☀"
+        condition.contains("曇") -> "☁"
+        else -> "☁"
     }
 
     // ---- 記事一覧アダプタ ----
@@ -394,48 +482,76 @@ class MainActivity : AppCompatActivity() {
             val row: LinearLayout
             val thumb: ImageView
             val titleView: TextView
-            val metaView: TextView
+            val chipView: TextView
+            val dateView: TextView
             if (convertView is LinearLayout && convertView.tag is RowHolder) {
                 row = convertView
                 val holder = convertView.tag as RowHolder
                 thumb = holder.thumb
                 titleView = holder.title
-                metaView = holder.meta
+                chipView = holder.chip
+                dateView = holder.date
             } else {
-                thumb = ImageView(this@MainActivity).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(84), dp(63)).apply {
-                        setMargins(0, 0, dp(10), 0)
+                val context = this@MainActivity
+                thumb = ImageView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+                        setMargins(0, 0, dp(12), 0)
                     }
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     visibility = View.GONE
+                    Ui.applyRoundedClip(this, 10)
                 }
-                titleView = TextView(this@MainActivity).apply {
-                    textSize = 15f
+                titleView = TextView(context).apply {
+                    textSize = 16f
+                    setTextColor(Ui.TEXT_MAIN)
+                    setTypeface(typeface, Typeface.BOLD)
                     maxLines = 3
                 }
-                metaView = TextView(this@MainActivity).apply {
+                chipView = TextView(context).apply { Ui.styleChip(this) }
+                dateView = TextView(context).apply {
                     textSize = 12f
-                    setTextColor(ContextCompat.getColor(this@MainActivity, android.R.color.darker_gray))
+                    setTextColor(Ui.TEXT_SUB)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(dp(8), 0, 0, 0) }
                 }
-                val texts = LinearLayout(this@MainActivity).apply {
+                val metaRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(8), 0, 0)
+                    addView(chipView)
+                    addView(dateView)
+                }
+                val texts = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     addView(titleView)
-                    addView(metaView)
+                    addView(metaRow)
                 }
-                row = LinearLayout(this@MainActivity).apply {
+                val card = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    background = Ui.roundedRect(context, Ui.CARD, 12, Ui.DIVIDER)
+                    elevation = dp(2).toFloat()
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
                     addView(thumb)
                     addView(texts)
-                    tag = RowHolder(thumb, titleView, metaView)
+                }
+                row = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    addView(card)
+                    tag = RowHolder(thumb, titleView, chipView, dateView)
                 }
             }
             val item = items[position]
             titleView.text = item.title
-            val meta = listOf(item.source, formatPubDate(item.pubDate))
-                .filter { it.isNotBlank() }.joinToString(" ・ ")
-            metaView.text = meta
+            if (item.source.isNotBlank()) {
+                chipView.text = item.source
+                chipView.visibility = View.VISIBLE
+            } else {
+                chipView.visibility = View.GONE
+            }
+            dateView.text = formatPubDate(item.pubDate)
 
             thumb.visibility = View.GONE
             thumb.setImageBitmap(null)
@@ -450,7 +566,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private data class RowHolder(val thumb: ImageView, val title: TextView, val meta: TextView)
+    private data class RowHolder(
+        val thumb: ImageView,
+        val title: TextView,
+        val chip: TextView,
+        val date: TextView
+    )
 
     private fun formatPubDate(raw: String): String {
         if (raw.isBlank()) return ""

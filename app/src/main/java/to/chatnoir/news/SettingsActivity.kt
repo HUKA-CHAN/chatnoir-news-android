@@ -25,16 +25,22 @@ class SettingsActivity : AppCompatActivity() {
     private fun buildLayout(): View {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = Ui.roundedRect(this@SettingsActivity, Ui.CARD, 12, Ui.DIVIDER)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) }
         }
         column.addView(TextView(this).apply {
             text = "設定"
             textSize = 20f
+            setTextColor(Ui.NAVY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         column.addView(TextView(this).apply {
             text = "DNS（広告・危険サイトのフィルタ）"
             textSize = 16f
+            setTextColor(Ui.NAVY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(0, dp(20), 0, dp(4))
         })
@@ -68,6 +74,7 @@ class SettingsActivity : AppCompatActivity() {
         column.addView(TextView(this).apply {
             text = "チャンネル"
             textSize = 16f
+            setTextColor(Ui.NAVY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(0, dp(24), 0, dp(4))
         })
@@ -79,6 +86,7 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         return ScrollView(this).apply {
+            setBackgroundColor(Ui.BACKGROUND)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
