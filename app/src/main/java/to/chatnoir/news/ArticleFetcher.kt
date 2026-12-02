@@ -83,14 +83,15 @@ object ArticleFetcher {
         val root = pickContentRoot(doc.body() ?: return null)
 
         val blocks = mutableListOf<ArticleBlock>()
-        val seenImages = LinkedHashSet<String>()
+        val seenImageKeys = LinkedHashSet<String>()
         var imageCount = 0
 
         fun addImage(candidate: String?) {
             if (imageCount >= MAX_IMAGES) return
             val imgUrl = candidate?.trim().orEmpty()
             if (!isUsableImageUrl(imgUrl)) return
-            if (!seenImages.add(imgUrl)) return
+            // 正規化キーで重複判定する（og:image と本文中の同一写真のサイズ違いURLを同一視する）
+            if (!seenImageKeys.add(normalizedImageKey(imgUrl))) return
             blocks.add(ArticleBlock.Image(imgUrl))
             imageCount++
         }
@@ -173,6 +174,51 @@ object ArticleFetcher {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** パス中のサイズ専用セグメント（例: /w800/、/s800/、/800x600/）。 */
+    private val SIZE_PATH_SEGMENT = Regex("^(w|h|s)\\d{2,4}$|^\\d{2,4}x\\d{2,4}$")
+
+    /** ファイル名末尾のサイズ・バリアント接尾辞（例: -1024x768、_w800、-scaled、_thumb）。 */
+    private val SIZE_FILE_SUFFIX =
+        Regex("([-_](w|h|s)?\\d{2,4}(x\\d{2,4})?|[-_](scaled|thumb|thumbnail))$")
+
+    /**
+     * 画像URLの重複判定用キーを返す。
+     * クエリ文字列とフラグメントを除去し、パス中のサイズ専用セグメントと
+     * ファイル名末尾のサイズ接尾辞を取り除いたうえで、
+     * スキーム＋ホスト＋パスを小文字化して比較キーとする。
+     * これにより og:image（リード画像）と本文中の同一写真が、
+     * サイズ違いのURLでも同一と判定される。最初に現れた方（リード画像）が残る。
+     */
+    private fun normalizedImageKey(url: String): String {
+        val uri = try {
+            URI(url)
+        } catch (e: Exception) {
+            return url.lowercase()
+        }
+        val scheme = (uri.scheme ?: "https").lowercase()
+        val host = (uri.host ?: "").lowercase()
+        val port = if (uri.port > 0 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""
+        val segments = (uri.path ?: "").split('/')
+            .filter { it.isNotEmpty() }
+            .filterNot { SIZE_PATH_SEGMENT.matches(it) }
+            .toMutableList()
+        if (segments.isNotEmpty()) {
+            val last = segments.last()
+            val dot = last.lastIndexOf('.')
+            val stem = if (dot > 0) last.substring(0, dot) else last
+            val ext = if (dot > 0) last.substring(dot) else ""
+            var normalized = stem
+            var guard = 0
+            while (guard++ < 3) {
+                val stripped = normalized.replace(SIZE_FILE_SUFFIX, "")
+                if (stripped == normalized || stripped.isEmpty()) break
+                normalized = stripped
+            }
+            segments[segments.lastIndex] = normalized + ext
+        }
+        return "$scheme://$host$port/" + segments.joinToString("/").lowercase()
     }
 
     /** 広告・トラッカー配信元やアイコン等のゴミ画像を除外する。 */
