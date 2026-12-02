@@ -18,6 +18,9 @@ import java.util.concurrent.Executors
  */
 object ThumbnailLoader {
 
+    /** デコード後のビットマップの長辺の上限（px）。 */
+    private const val MAX_EDGE = 1200
+
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val memCache = LruCache<String, Bitmap>(48)
@@ -69,7 +72,7 @@ object ThumbnailLoader {
         } catch (e: Exception) {
             // キャッシュ保存の失敗は無視
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        return decodeBytes(bytes)
     }
 
     private fun loadInternal(context: Context, item: NewsItem): Bitmap? {
@@ -103,13 +106,43 @@ object ThumbnailLoader {
         } catch (e: Exception) {
             // キャッシュ保存の失敗は無視
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        return decodeBytes(bytes)
     }
 
     private fun decodeFile(file: File): Bitmap? = try {
-        BitmapFactory.decodeFile(file.absolutePath)
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            BitmapFactory.decodeFile(file.absolutePath)
+        } else {
+            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight)
+            opts.inJustDecodeBounds = false
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }
     } catch (e: Exception) {
         null
+    }
+
+    /** フル解像度の写真をそのままデコードしないよう、長辺が MAX_EDGE 以下になるようダウンサンプルする。 */
+    private fun decodeBytes(bytes: ByteArray): Bitmap? = try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } else {
+            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight)
+            opts.inJustDecodeBounds = false
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun sampleSize(width: Int, height: Int): Int {
+        var size = 1
+        val longEdge = maxOf(width, height)
+        while (longEdge / size > MAX_EDGE) size *= 2
+        return size
     }
 
     private fun cacheDir(context: Context): File {

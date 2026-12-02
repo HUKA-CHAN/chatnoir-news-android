@@ -1,9 +1,11 @@
 package to.chatnoir.news
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -125,25 +127,43 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun addImageBlock(imageUrl: String) {
         val imageView = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(0, dp(8), 0, dp(8))
             visibility = View.GONE // 読み込めた場合だけ表示する
         }
         contentContainer.addView(imageView)
         ThumbnailLoader.loadImage(this, imageUrl) { bitmap ->
             if (bitmap != null && !isFinishing) {
-                imageView.setImageBitmap(bitmap)
+                // 画像全体が収まるよう、幅は本文幅・高さは最大 MAX_IMAGE_HEIGHT_DP に収まるサイズへ縮小する
+                val maxWidth = contentContainer.width.takeIf { it > 0 }
+                    ?: (resources.displayMetrics.widthPixels - dp(32))
+                val maxHeight = dp(MAX_IMAGE_HEIGHT_DP)
+                val scale = minOf(
+                    maxWidth.toFloat() / bitmap.width,
+                    maxHeight.toFloat() / bitmap.height,
+                    1f
+                )
+                val targetWidth = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val targetHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                val displayBitmap = if (targetWidth == bitmap.width && targetHeight == bitmap.height) {
+                    bitmap
+                } else {
+                    Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+                }
+                imageView.layoutParams = LinearLayout.LayoutParams(targetWidth, targetHeight).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setMargins(0, dp(8), 0, dp(8))
+                }
+                imageView.setImageBitmap(displayBitmap)
                 imageView.visibility = View.VISIBLE
             }
         }
     }
 
     companion object {
+        /** 記事画像の表示高さの上限（dp）。縦長写真でも画面を占有しないようにする。 */
+        private const val MAX_IMAGE_HEIGHT_DP = 240
+
         const val EXTRA_LINK = "link"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SOURCE = "source"
