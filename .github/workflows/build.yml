@@ -1,0 +1,45 @@
+name: Build Android
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew --stacktrace assembleDebug 2>&1 | tee build-log.txt
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            { echo '## Gradle build failure (log tail)'; echo '```'; tail -n 150 build-log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $code
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-build-${{ github.run_number }}
+          name: android-build-${{ github.run_number }}
+          files: app/build/outputs/apk/debug/*.apk
