@@ -3,6 +3,7 @@ package to.chatnoir.news
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -172,6 +173,41 @@ object ThumbnailLoader {
         while (longEdge / size > maxEdge) size *= 2
         return size
     }
+
+    /** aHash を計算する対象とする画像の長辺の下限（px）。これ未満の小さい画像は判定対象外。 */
+    private const val MIN_HASH_EDGE = 100
+
+    /**
+     * 画像の知覚ハッシュ（average hash）を返す。
+     * 8×8 のグレースケールへ縮小し、各画素の輝度を平均と比較して 64bit に畳む。
+     * 同じ写真の別クロップ・別解像度・別CDN配信でも近い値になるため、
+     * URL では判別できない内容ベースの重複判定に使える。
+     * 長辺が [MIN_HASH_EDGE] 未満の小さい画像は null（判定対象外）。
+     */
+    fun aHash(bitmap: Bitmap): Long? {
+        if (maxOf(bitmap.width, bitmap.height) < MIN_HASH_EDGE) return null
+        val small = Bitmap.createScaledBitmap(bitmap, 8, 8, true)
+        val pixels = IntArray(64)
+        small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
+        small.recycle()
+        val grays = DoubleArray(64)
+        var sum = 0.0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val gray = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+            grays[i] = gray
+            sum += gray
+        }
+        val mean = sum / 64.0
+        var result = 0L
+        for (i in grays.indices) {
+            if (grays[i] >= mean) result = result or (1L shl i)
+        }
+        return result
+    }
+
+    /** 2つの aHash のハミング距離（異なるビット数、0〜64）。 */
+    fun hammingDistance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.cacheDir, "thumbs")
