@@ -5,7 +5,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
+import java.io.ByteArrayInputStream
 import java.net.URI
+import java.nio.charset.Charset
 
 /** リーダー画面に表示する本文ブロック（段落テキストまたは画像URL）。 */
 sealed class ArticleBlock {
@@ -70,8 +72,8 @@ object ArticleFetcher {
     /** ページの og:image を返す（サムネイル用）。取れなければ null。 */
     fun fetchOgImage(context: Context, pageUrl: String): String? {
         return try {
-            val html = NetClient.getText(context, pageUrl)
-            val doc = Jsoup.parse(html, pageUrl)
+            val bytes = NetClient.getBytes(context, pageUrl, MAX_HTML_BYTES)
+            val doc = parseHtml(bytes, pageUrl)
             doc.selectFirst("meta[property=og:image]")?.attr("abs:content")
                 ?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
@@ -81,12 +83,57 @@ object ArticleFetcher {
 
     private fun fetchFromUrl(context: Context, url: String): Article? {
         return try {
-            val html = NetClient.getText(context, url)
-            val doc = Jsoup.parse(html, url)
+            val bytes = NetClient.getBytes(context, url, MAX_HTML_BYTES)
+            val doc = parseHtml(bytes, url)
             extract(doc, url)
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** 記事HTMLの取得上限（バイト）。 */
+    private const val MAX_HTML_BYTES = 8 * 1024 * 1024
+
+    /**
+     * HTMLのバイト列をパースする。
+     * 文字列化せずバイトストリームのまま jsoup に渡し、<meta charset> や BOM から
+     * 文字コードを判定させる（Shift_JIS 等のページを UTF-8 で固定デコードすると
+     * タイトル・本文が文字化けするため）。
+     * 安全網: それでも U+FFFD（�）が異常に多い場合は Shift_JIS、次に EUC-JP で
+     * 明示デコードして再パースし、� が最も少ない結果を採用する。
+     */
+    private fun parseHtml(bytes: ByteArray, baseUrl: String): Document {
+        val doc = Jsoup.parse(ByteArrayInputStream(bytes), null, baseUrl)
+        var best = doc
+        var bestBad = replacementCharCount(doc)
+        if (!isSuspicious(bestBad, doc)) return best
+        for (charsetName in listOf("Shift_JIS", "EUC-JP")) {
+            val alt = try {
+                Jsoup.parse(String(bytes, Charset.forName(charsetName)), baseUrl)
+            } catch (e: Exception) {
+                continue
+            }
+            val bad = replacementCharCount(alt)
+            if (bad < bestBad) {
+                best = alt
+                bestBad = bad
+                if (bad == 0) break
+            }
+        }
+        return best
+    }
+
+    /** 本文テキスト中の U+FFFD（�、デコード失敗の置換文字）の数。 */
+    private fun replacementCharCount(doc: Document): Int {
+        val text = doc.body()?.wholeText() ?: return 0
+        return text.count { it == '\uFFFD' }
+    }
+
+    /** � が絶対数・割合の両面で異常に多いかどうか（誤デコードの疑い）。 */
+    private fun isSuspicious(badCount: Int, doc: Document): Boolean {
+        if (badCount < 10) return false
+        val length = doc.body()?.wholeText()?.length ?: 0
+        return length == 0 || badCount * 100 > length
     }
 
     private fun extract(doc: Document, url: String): Article? {
