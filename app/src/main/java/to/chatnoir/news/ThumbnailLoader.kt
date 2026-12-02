@@ -21,6 +21,9 @@ object ThumbnailLoader {
     /** デコード後のビットマップの長辺の上限（px）。 */
     private const val MAX_EDGE = 1200
 
+    /** 画像ビューア用デコードの長辺の上限（px）。拡大表示でも粗くならないよう大きめにする。 */
+    private const val MAX_EDGE_LARGE = 2048
+
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val memCache = LruCache<String, Bitmap>(48)
@@ -57,10 +60,35 @@ object ThumbnailLoader {
         }
     }
 
-    private fun loadImageInternal(context: Context, key: String, imageUrl: String): Bitmap? {
+    /**
+     * 画像URLをビューア用に大きめに読み込む。
+     * ディスクキャッシュ（生バイト）は loadImage と同じファイルを使い回し、
+     * デコード時のダウンサンプルだけ長辺 MAX_EDGE_LARGE まで緩める。
+     */
+    fun loadImageLarge(context: Context, imageUrl: String, callback: (Bitmap?) -> Unit) {
+        val memKey = "url-large:$imageUrl"
+        memCache.get(memKey)?.let { callback(it); return }
+        if (!inFlight.add(memKey)) return // 取得中。完了時のコールバックは先行リクエスト側で呼ばれる
+        val appContext = context.applicationContext
+        executor.execute {
+            val bitmap = loadImageInternal(appContext, "url:$imageUrl", imageUrl, MAX_EDGE_LARGE)
+            inFlight.remove(memKey)
+            if (bitmap != null) {
+                memCache.put(memKey, bitmap)
+                mainHandler.post { callback(bitmap) }
+            }
+        }
+    }
+
+    private fun loadImageInternal(
+        context: Context,
+        key: String,
+        imageUrl: String,
+        maxEdge: Int = MAX_EDGE
+    ): Bitmap? {
         val cacheFile = File(cacheDir(context), hash(key) + ".img")
         if (cacheFile.isFile) {
-            decodeFile(cacheFile)?.let { return it }
+            decodeFile(cacheFile, maxEdge)?.let { return it }
         }
         val bytes = try {
             NetClient.getBytes(context, imageUrl, 6 * 1024 * 1024)
@@ -72,7 +100,7 @@ object ThumbnailLoader {
         } catch (e: Exception) {
             // キャッシュ保存の失敗は無視
         }
-        return decodeBytes(bytes)
+        return decodeBytes(bytes, maxEdge)
     }
 
     private fun loadInternal(context: Context, item: NewsItem): Bitmap? {
@@ -109,13 +137,13 @@ object ThumbnailLoader {
         return decodeBytes(bytes)
     }
 
-    private fun decodeFile(file: File): Bitmap? = try {
+    private fun decodeFile(file: File, maxEdge: Int = MAX_EDGE): Bitmap? = try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, opts)
         if (opts.outWidth <= 0 || opts.outHeight <= 0) {
             BitmapFactory.decodeFile(file.absolutePath)
         } else {
-            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight)
+            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight, maxEdge)
             opts.inJustDecodeBounds = false
             BitmapFactory.decodeFile(file.absolutePath, opts)
         }
@@ -123,14 +151,14 @@ object ThumbnailLoader {
         null
     }
 
-    /** フル解像度の写真をそのままデコードしないよう、長辺が MAX_EDGE 以下になるようダウンサンプルする。 */
-    private fun decodeBytes(bytes: ByteArray): Bitmap? = try {
+    /** フル解像度の写真をそのままデコードしないよう、長辺が maxEdge 以下になるようダウンサンプルする。 */
+    private fun decodeBytes(bytes: ByteArray, maxEdge: Int = MAX_EDGE): Bitmap? = try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         if (opts.outWidth <= 0 || opts.outHeight <= 0) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } else {
-            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight)
+            opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight, maxEdge)
             opts.inJustDecodeBounds = false
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         }
@@ -138,10 +166,10 @@ object ThumbnailLoader {
         null
     }
 
-    private fun sampleSize(width: Int, height: Int): Int {
+    private fun sampleSize(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Int {
         var size = 1
         val longEdge = maxOf(width, height)
-        while (longEdge / size > MAX_EDGE) size *= 2
+        while (longEdge / size > maxEdge) size *= 2
         return size
     }
 

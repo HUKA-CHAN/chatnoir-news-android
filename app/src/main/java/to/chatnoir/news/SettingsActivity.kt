@@ -33,13 +33,13 @@ class SettingsActivity : AppCompatActivity() {
         }
         column.addView(TextView(this).apply {
             text = "設定"
-            textSize = 20f
+            Ui.setTextSize(this, 20f)
             setTextColor(Ui.NAVY)
             typeface = AppFont.bold(this@SettingsActivity)
         })
         column.addView(TextView(this).apply {
             text = "DNS（広告・危険サイトのフィルタ）"
-            textSize = 16f
+            Ui.setTextSize(this, 16f)
             setTextColor(Ui.NAVY)
             typeface = AppFont.bold(this@SettingsActivity)
             setPadding(0, dp(20), 0, dp(4))
@@ -48,7 +48,8 @@ class SettingsActivity : AppCompatActivity() {
             text = "アプリ内の通信（ニュース取得・記事・画像）は、選んだDNS over HTTPS経由で名前解決します。" +
                 "広告・トラッカー・フィッシング等のドメインは解決の段階で遮断されます。" +
                 "このフィルタが効くのは本アプリ内の通信だけです。"
-            textSize = 13f
+            Ui.setTextSize(this, 13f)
+            setTextColor(Ui.TEXT_SUB)
             typeface = AppFont.regular(this@SettingsActivity)
         })
 
@@ -60,7 +61,8 @@ class SettingsActivity : AppCompatActivity() {
         for (mode in NetClient.DnsMode.values()) {
             val button = RadioButton(this).apply {
                 text = mode.label
-                textSize = 15f
+                Ui.setTextSize(this, 15f)
+                Ui.styleControl(this)
                 typeface = AppFont.regular(this@SettingsActivity)
                 id = mode.ordinal + 1
                 isChecked = mode == current
@@ -75,14 +77,15 @@ class SettingsActivity : AppCompatActivity() {
 
         column.addView(TextView(this).apply {
             text = "フォント"
-            textSize = 16f
+            Ui.setTextSize(this, 16f)
             setTextColor(Ui.NAVY)
             typeface = AppFont.bold(this@SettingsActivity)
             setPadding(0, dp(24), 0, dp(4))
         })
         column.addView(TextView(this).apply {
             text = "アプリ内の文字に使うフォントです。「端末の設定に従う」を選ぶと、端末のシステムフォントで表示します。"
-            textSize = 13f
+            Ui.setTextSize(this, 13f)
+            setTextColor(Ui.TEXT_SUB)
             typeface = AppFont.regular(this@SettingsActivity)
         })
         val currentFont = Prefs.fontChoice(this)
@@ -93,7 +96,8 @@ class SettingsActivity : AppCompatActivity() {
         for (choice in Prefs.FontChoice.values()) {
             val button = RadioButton(this).apply {
                 text = choice.label
-                textSize = 15f
+                Ui.setTextSize(this, 15f)
+                Ui.styleControl(this)
                 typeface = AppFont.regular(this@SettingsActivity)
                 id = choice.ordinal + 1
                 isChecked = choice == currentFont
@@ -111,14 +115,54 @@ class SettingsActivity : AppCompatActivity() {
         column.addView(fontGroup)
 
         column.addView(TextView(this).apply {
+            text = "文字サイズ"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(TextView(this).apply {
+            text = "アプリ内の文字の大きさです。一覧・天気・記事本文など、画面全体の文字に適用されます。"
+            Ui.setTextSize(this, 13f)
+            setTextColor(Ui.TEXT_SUB)
+            typeface = AppFont.regular(this@SettingsActivity)
+        })
+        val currentTextSize = Prefs.textSizeChoice(this)
+        val textSizeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        for (choice in Prefs.TextSizeChoice.values()) {
+            val button = RadioButton(this).apply {
+                text = choice.label
+                Ui.setTextSize(this, 15f)
+                Ui.styleControl(this)
+                typeface = AppFont.regular(this@SettingsActivity)
+                id = choice.ordinal + 1
+                isChecked = choice == currentTextSize
+            }
+            textSizeGroup.addView(button)
+        }
+        textSizeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val choice = Prefs.TextSizeChoice.values().getOrNull(checkedId - 1)
+                ?: return@setOnCheckedChangeListener
+            if (choice != Prefs.textSizeChoice(this)) {
+                Prefs.setTextSizeChoice(this, choice)
+                recreate() // 設定画面自体の文字にもすぐ反映する
+            }
+        }
+        column.addView(textSizeGroup)
+
+        column.addView(TextView(this).apply {
             text = "チャンネル"
-            textSize = 16f
+            Ui.setTextSize(this, 16f)
             setTextColor(Ui.NAVY)
             typeface = AppFont.bold(this@SettingsActivity)
             setPadding(0, dp(24), 0, dp(4))
         })
         column.addView(Button(this).apply {
             text = "チャンネルの管理（表示・並び替え）"
+            Ui.setTextSize(this, 14f)
             typeface = AppFont.regular(this@SettingsActivity)
             setOnClickListener {
                 startActivity(Intent(this@SettingsActivity, ChannelSettingsActivity::class.java))

@@ -1,11 +1,13 @@
 package to.chatnoir.news
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.widget.CompoundButton
 import android.widget.TextView
 
 /** 画面共通の色使いとDrawable生成（濃紺＋アクセントオレンジ＋薄グレー背景＋白カード）。 */
@@ -25,6 +27,27 @@ object Ui {
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
+
+    /** TextView の基準サイズ（sp）に、設定の文字サイズ倍率（Prefs.textScale）を掛けて設定する。 */
+    fun setTextSize(view: TextView, baseSp: Float) {
+        view.textSize = baseSp * Prefs.textScale(view.context)
+    }
+
+    /** ラジオボタン/チェックボックスのボタン色: 選択中はアクセント、未選択はグレー。 */
+    fun controlTint(): ColorStateList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(ACCENT, TEXT_SUB)
+    )
+
+    /**
+     * ラジオボタン/チェックボックスに、濃い文字色とボタン色を明示する。
+     * テーマ（DayNight）の既定色は端末のダークモード時に白系になり、
+     * 白カード上ではラベルと未選択の丸が見えなくなるため、明示指定が必要。
+     */
+    fun styleControl(button: CompoundButton) {
+        button.setTextColor(TEXT_MAIN)
+        button.buttonTintList = controlTint()
+    }
 
     /** 角丸の単色背景。strokeColor を渡すと薄い境界線も付ける。 */
     fun roundedRect(
@@ -53,7 +76,7 @@ object Ui {
         chip.typeface = AppFont.regular(context)
         chip.background = roundedRect(context, CHIP_BG, 8)
         chip.setTextColor(NAVY)
-        chip.textSize = 11f
+        setTextSize(chip, 11f)
         chip.setPadding(dp(context, 8), dp(context, 2), dp(context, 8), dp(context, 3))
     }
 

@@ -52,7 +52,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun buildLayout(fallbackTitle: String, source: String, pubDate: String): View {
         titleView = TextView(this).apply {
             text = fallbackTitle
-            textSize = 22f
+            Ui.setTextSize(this, 22f)
             setTextColor(Ui.TEXT_MAIN)
             typeface = AppFont.bold(this@ReaderActivity)
             setLineSpacing(0f, 1.2f)
@@ -64,7 +64,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         dateView = TextView(this).apply {
             text = formatPubDate(pubDate)
-            textSize = 12f
+            Ui.setTextSize(this, 12f)
             setTextColor(Ui.TEXT_SUB)
             typeface = AppFont.regular(this@ReaderActivity)
             layoutParams = LinearLayout.LayoutParams(
@@ -80,6 +80,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         openOriginalButton = Button(this).apply {
             text = "元の記事を開く"
+            Ui.setTextSize(this, 14f)
             typeface = AppFont.bold(this@ReaderActivity)
             setTextColor(Color.WHITE)
             background = Ui.roundedRect(this@ReaderActivity, Ui.NAVY, 8)
@@ -165,7 +166,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun addTextBlock(text: String) {
         val paragraph = TextView(this).apply {
             this.text = text
-            textSize = 16f
+            Ui.setTextSize(this, 16f)
             setTextColor(Ui.TEXT_MAIN)
             typeface = AppFont.regular(this@ReaderActivity)
             setLineSpacing(0f, 1.5f)
@@ -208,6 +209,13 @@ class ReaderActivity : AppCompatActivity() {
                 }
                 imageView.setImageBitmap(displayBitmap)
                 imageView.visibility = View.VISIBLE
+                // 読み込めた画像だけタップ可能にし、全画面ビューアで開く
+                imageView.setOnClickListener {
+                    val intent = Intent(this@ReaderActivity, ImageViewerActivity::class.java).apply {
+                        putExtra(ImageViewerActivity.EXTRA_URL, imageUrl)
+                    }
+                    startActivity(intent)
+                }
             }
         }
     }

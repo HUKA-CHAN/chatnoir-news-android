@@ -8,7 +8,7 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
-/** 設定（DNSモード、チャンネル構成、フォント）の保存。 */
+/** 設定（DNSモード、チャンネル構成、フォント、文字サイズ）の保存。 */
 object Prefs {
 
     /** フォント選択。同梱の BIZ UDPゴシックか、端末のシステムフォント設定か。 */
@@ -17,10 +17,19 @@ object Prefs {
         SYSTEM("端末の設定に従う")
     }
 
+    /** 文字サイズ選択。scale は各 TextView の基準サイズ（sp）への倍率。 */
+    enum class TextSizeChoice(val label: String, val scale: Float) {
+        SMALL("小", 0.85f),
+        STANDARD("標準", 1.0f),
+        LARGE("大", 1.15f),
+        XLARGE("特大", 1.3f)
+    }
+
     private const val FILE = "news_prefs"
     private const val KEY_DNS_MODE = "dns_mode"
     private const val KEY_CHANNELS = "channels_state"
     private const val KEY_FONT_MODE = "font_mode"
+    private const val KEY_TEXT_SIZE = "text_size"
 
     fun dnsMode(context: Context): NetClient.DnsMode {
         val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -47,6 +56,22 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putString(KEY_FONT_MODE, choice.name).apply()
     }
+
+    /** 文字サイズ選択（キー: text_size、値は enum 名、デフォルト: STANDARD = 標準 1.0倍）。 */
+    fun textSizeChoice(context: Context): TextSizeChoice {
+        val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_TEXT_SIZE, TextSizeChoice.STANDARD.name)
+        return runCatching { TextSizeChoice.valueOf(name ?: "") }
+            .getOrDefault(TextSizeChoice.STANDARD)
+    }
+
+    fun setTextSizeChoice(context: Context, choice: TextSizeChoice) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TEXT_SIZE, choice.name).apply()
+    }
+
+    /** 現在の文字サイズ倍率。 */
+    fun textScale(context: Context): Float = textSizeChoice(context).scale
 
     fun channelsState(context: Context): String? =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_CHANNELS, null)

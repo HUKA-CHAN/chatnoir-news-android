@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var channels: List<Channel> = emptyList()
     private var currentChannel: Channel? = null
     private var appliedFontChoice: Prefs.FontChoice? = null
+    private var appliedTextScale: Float? = null
     private val itemsByChannel = mutableMapOf<String, List<NewsItem>>()
     private val adapter = NewsAdapter()
     private var weatherLoaded = false
@@ -58,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appliedFontChoice = Prefs.fontChoice(this)
+        appliedTextScale = Prefs.textScale(this)
         setContentView(buildLayout())
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, position, _ ->
@@ -76,9 +78,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // フォント設定が変わっていたら画面を作り直して反映する
+        // フォント設定や文字サイズが変わっていたら画面を作り直して反映する
         val fontChoice = Prefs.fontChoice(this)
-        if (appliedFontChoice != null && fontChoice != appliedFontChoice) {
+        val textScale = Prefs.textScale(this)
+        if (appliedFontChoice != null &&
+            (fontChoice != appliedFontChoice || textScale != appliedTextScale)
+        ) {
             recreate()
             return
         }
@@ -93,7 +98,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun headerButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
-        textSize = 14f
+        Ui.setTextSize(this, 14f)
         typeface = AppFont.regular(this@MainActivity)
         setTextColor(Color.WHITE)
         setBackgroundColor(Color.TRANSPARENT)
@@ -116,7 +121,7 @@ class MainActivity : AppCompatActivity() {
         }
         header.addView(TextView(this).apply {
             text = "CHATNOIRニュース"
-            textSize = 20f
+            Ui.setTextSize(this, 20f)
             setTextColor(Color.WHITE)
             typeface = AppFont.bold(this@MainActivity)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -142,29 +147,29 @@ class MainActivity : AppCompatActivity() {
 
         // 天気カード（青系グラデーション）
         weatherSymbol = TextView(this).apply {
-            textSize = 44f
+            Ui.setTextSize(this, 44f)
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, dp(14), 0) }
         }
         weatherTitle = TextView(this).apply {
-            textSize = 15f
+            Ui.setTextSize(this, 15f)
             setTextColor(Color.WHITE)
             typeface = AppFont.bold(this@MainActivity)
         }
         weatherTemp = TextView(this).apply {
-            textSize = 30f
+            Ui.setTextSize(this, 30f)
             setTextColor(Color.WHITE)
             typeface = AppFont.bold(this@MainActivity)
         }
         weatherDetail = TextView(this).apply {
-            textSize = 13f
+            Ui.setTextSize(this, 13f)
             setTextColor(Ui.WEATHER_TEXT_SUB)
             typeface = AppFont.regular(this@MainActivity)
         }
         weatherHours = TextView(this).apply {
-            textSize = 12f
+            Ui.setTextSize(this, 12f)
             setTextColor(Ui.WEATHER_TEXT_SUB)
             typeface = AppFont.regular(this@MainActivity)
             setPadding(0, dp(8), 0, 0)
@@ -196,7 +201,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(weatherCard)
 
         statusText = TextView(this).apply {
-            textSize = 13f
+            Ui.setTextSize(this, 13f)
             setTextColor(Ui.TEXT_SUB)
             typeface = AppFont.regular(this@MainActivity)
             visibility = View.GONE
@@ -231,7 +236,7 @@ class MainActivity : AppCompatActivity() {
         for (channel in channels) {
             val tab = TextView(this).apply {
                 text = channel.name
-                textSize = 15f
+                Ui.setTextSize(this, 15f)
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(
@@ -514,14 +519,14 @@ class MainActivity : AppCompatActivity() {
                     Ui.applyRoundedClip(this, 10)
                 }
                 titleView = TextView(context).apply {
-                    textSize = 16f
+                    Ui.setTextSize(this, 16f)
                     setTextColor(Ui.TEXT_MAIN)
                     typeface = AppFont.bold(context)
                     maxLines = 3
                 }
                 chipView = TextView(context).apply { Ui.styleChip(this) }
                 dateView = TextView(context).apply {
-                    textSize = 12f
+                    Ui.setTextSize(this, 12f)
                     setTextColor(Ui.TEXT_SUB)
                     typeface = AppFont.regular(context)
                     layoutParams = LinearLayout.LayoutParams(
