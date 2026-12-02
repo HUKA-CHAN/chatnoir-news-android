@@ -38,6 +38,40 @@ object ThumbnailLoader {
         }
     }
 
+    /** 画像URLを直接読み込む（リーダー画面の本文画像用）。キャッシュはサムネイルと共用。 */
+    fun loadImage(context: Context, imageUrl: String, callback: (Bitmap?) -> Unit) {
+        val key = "url:$imageUrl"
+        memCache.get(key)?.let { callback(it); return }
+        if (!inFlight.add(key)) return // 取得中。完了時のコールバックは先行リクエスト側で呼ばれる
+        val appContext = context.applicationContext
+        executor.execute {
+            val bitmap = loadImageInternal(appContext, key, imageUrl)
+            inFlight.remove(key)
+            if (bitmap != null) {
+                memCache.put(key, bitmap)
+                mainHandler.post { callback(bitmap) }
+            }
+        }
+    }
+
+    private fun loadImageInternal(context: Context, key: String, imageUrl: String): Bitmap? {
+        val cacheFile = File(cacheDir(context), hash(key) + ".img")
+        if (cacheFile.isFile) {
+            decodeFile(cacheFile)?.let { return it }
+        }
+        val bytes = try {
+            NetClient.getBytes(context, imageUrl, 6 * 1024 * 1024)
+        } catch (e: Exception) {
+            return null
+        }
+        try {
+            cacheFile.writeBytes(bytes)
+        } catch (e: Exception) {
+            // キャッシュ保存の失敗は無視
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
     private fun loadInternal(context: Context, item: NewsItem): Bitmap? {
         // ディスクキャッシュ（画像バイト列そのまま）
         val cacheFile = File(cacheDir(context), hash(item.link) + ".img")

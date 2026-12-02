@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -23,7 +24,7 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var titleView: TextView
     private lateinit var metaView: TextView
-    private lateinit var bodyView: TextView
+    private lateinit var contentContainer: LinearLayout
     private lateinit var openOriginalButton: Button
 
     private var articleUrl: String = ""
@@ -60,9 +61,8 @@ class ReaderActivity : AppCompatActivity() {
                 startActivity(intent)
             }
         }
-        bodyView = TextView(this).apply {
-            textSize = 16f
-            setLineSpacing(0f, 1.4f)
+        contentContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, dp(24))
         }
         progress = ProgressBar(this).apply {
@@ -75,7 +75,7 @@ class ReaderActivity : AppCompatActivity() {
             addView(metaView)
             addView(openOriginalButton)
             addView(progress)
-            addView(bodyView)
+            addView(contentContainer)
         }
         return ScrollView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -91,13 +91,54 @@ class ReaderActivity : AppCompatActivity() {
             mainHandler.post {
                 progress.visibility = View.GONE
                 if (article == null) {
-                    bodyView.text = "本文を取得できませんでした。「元の記事を開く」から配信元のページでお読みください。"
+                    addTextBlock("本文を取得できませんでした。「元の記事を開く」から配信元のページでお読みください。")
                     return@post
                 }
                 articleUrl = article.resolvedUrl
                 if (article.title.isNotBlank()) titleView.text = article.title
                 else if (fallbackTitle.isNotBlank()) titleView.text = fallbackTitle
-                bodyView.text = article.body
+                renderBlocks(article)
+            }
+        }
+    }
+
+    /** 段落と画像のブロック列を描画する。画像は非同期に読み込み、失敗したら表示しない。 */
+    private fun renderBlocks(article: Article) {
+        contentContainer.removeAllViews()
+        val blocks = article.blocks.ifEmpty { listOf(ArticleBlock.Text(article.body)) }
+        for (block in blocks) {
+            when (block) {
+                is ArticleBlock.Text -> addTextBlock(block.text)
+                is ArticleBlock.Image -> addImageBlock(block.url)
+            }
+        }
+    }
+
+    private fun addTextBlock(text: String) {
+        contentContainer.addView(TextView(this).apply {
+            this.text = text
+            textSize = 16f
+            setLineSpacing(0f, 1.4f)
+            setPadding(0, dp(6), 0, dp(6))
+        })
+    }
+
+    private fun addImageBlock(imageUrl: String) {
+        val imageView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(0, dp(8), 0, dp(8))
+            visibility = View.GONE // 読み込めた場合だけ表示する
+        }
+        contentContainer.addView(imageView)
+        ThumbnailLoader.loadImage(this, imageUrl) { bitmap ->
+            if (bitmap != null && !isFinishing) {
+                imageView.setImageBitmap(bitmap)
+                imageView.visibility = View.VISIBLE
             }
         }
     }
