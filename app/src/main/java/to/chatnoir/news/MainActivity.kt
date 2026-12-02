@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
@@ -119,6 +120,20 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(10), dp(8), dp(10))
         }
+        // アプリアイコンの黒猫を、白い丸背景に載せてタイトルの左に表示する
+        header.addView(ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher_foreground)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            contentDescription = null
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        })
         header.addView(TextView(this).apply {
             text = "CHATNOIRニュース"
             Ui.setTextSize(this, 20f)
