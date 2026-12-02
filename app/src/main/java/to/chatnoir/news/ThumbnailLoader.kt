@@ -1,0 +1,91 @@
+package to.chatnoir.news
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * 記事のサムネイル（og:image）を遅延取得する。
+ * 配信元URLの解決結果・og:image・画像本体をキャッシュし、一覧表示はブロックしない。
+ * 失敗した場合は何も表示しない（テキストのみの行になる）。
+ */
+object ThumbnailLoader {
+
+    private val executor = Executors.newFixedThreadPool(3)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val memCache = LruCache<String, Bitmap>(48)
+    private val resolvedUrlCache = ConcurrentHashMap<String, String>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    fun load(context: Context, item: NewsItem, callback: (Bitmap?) -> Unit) {
+        memCache.get(item.link)?.let { callback(it); return }
+        if (!inFlight.add(item.link)) return // 取得中。完了時の再描画はアダプタ側の再バインドで拾う
+        val appContext = context.applicationContext
+        executor.execute {
+            val bitmap = loadInternal(appContext, item)
+            inFlight.remove(item.link)
+            if (bitmap != null) {
+                memCache.put(item.link, bitmap)
+                mainHandler.post { callback(bitmap) }
+            }
+        }
+    }
+
+    private fun loadInternal(context: Context, item: NewsItem): Bitmap? {
+        // ディスクキャッシュ（画像バイト列そのまま）
+        val cacheFile = File(cacheDir(context), hash(item.link) + ".img")
+        if (cacheFile.isFile) {
+            decodeFile(cacheFile)?.let { return it }
+        }
+        val pageUrl = resolvedUrlCache[item.link]
+            ?: run {
+                val resolved = if (GoogleNewsResolver.isGoogleNewsUrl(item.link)) {
+                    GoogleNewsResolver.resolve(context, item.link)
+                } else {
+                    item.link
+                } ?: item.link
+                resolvedUrlCache[item.link] = resolved
+                resolved
+            }
+        val imageUrl = try {
+            ArticleFetcher.fetchOgImage(context, pageUrl)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val bytes = try {
+            NetClient.getBytes(context, imageUrl, 3 * 1024 * 1024)
+        } catch (e: Exception) {
+            return null
+        }
+        try {
+            cacheFile.writeBytes(bytes)
+        } catch (e: Exception) {
+            // キャッシュ保存の失敗は無視
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
+    private fun decodeFile(file: File): Bitmap? = try {
+        BitmapFactory.decodeFile(file.absolutePath)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun cacheDir(context: Context): File {
+        val dir = File(context.cacheDir, "thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun hash(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}

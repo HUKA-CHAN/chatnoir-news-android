@@ -1,0 +1,88 @@
+package to.chatnoir.news
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+
+/** 設定画面: DNSモードの選択と、チャンネル管理への入口。 */
+class SettingsActivity : AppCompatActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildLayout())
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildLayout(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        column.addView(TextView(this).apply {
+            text = "設定"
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        column.addView(TextView(this).apply {
+            text = "DNS（広告・危険サイトのフィルタ）"
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(20), 0, dp(4))
+        })
+        column.addView(TextView(this).apply {
+            text = "アプリ内の通信（ニュース取得・記事・画像）は、選んだDNS over HTTPS経由で名前解決します。" +
+                "広告・トラッカー・フィッシング等のドメインは解決の段階で遮断されます。" +
+                "このフィルタが効くのは本アプリ内の通信だけです。"
+            textSize = 13f
+        })
+
+        val current = Prefs.dnsMode(this)
+        val group = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        for (mode in NetClient.DnsMode.values()) {
+            val button = RadioButton(this).apply {
+                text = mode.label
+                textSize = 15f
+                id = mode.ordinal + 1
+                isChecked = mode == current
+            }
+            group.addView(button)
+        }
+        group.setOnCheckedChangeListener { _, checkedId ->
+            val mode = NetClient.DnsMode.values().getOrNull(checkedId - 1) ?: return@setOnCheckedChangeListener
+            Prefs.setDnsMode(this, mode)
+        }
+        column.addView(group)
+
+        column.addView(TextView(this).apply {
+            text = "チャンネル"
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(Button(this).apply {
+            text = "チャンネルの管理（表示・並び替え）"
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, ChannelSettingsActivity::class.java))
+            }
+        })
+
+        return ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(column)
+        }
+    }
+}

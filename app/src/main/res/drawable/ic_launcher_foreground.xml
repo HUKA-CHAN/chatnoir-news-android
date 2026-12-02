@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 新聞の見出しと本文の行を模した白いバー -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,32 h48 v8 h-48 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,48 h48 v5 h-48 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,59 h34 v5 h-34 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,70 h42 v5 h-42 z" />
+</vector>
