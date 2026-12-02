@@ -4,6 +4,7 @@ import android.content.Context
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import java.net.URI
 
 /** リーダー画面に表示する本文ブロック（段落テキストまたは画像URL）。 */
@@ -27,6 +28,21 @@ object ArticleFetcher {
 
     private const val MIN_BODY_CHARS = 100
     private const val MAX_IMAGES = 8
+
+    /** 段落として採用する最小文字数（従来の <p> 判定と同じ）。 */
+    private const val MIN_PARAGRAPH_CHARS = 30
+
+    /** 見出しは短くても段落として残す。 */
+    private const val MIN_HEADING_CHARS = 4
+
+    /** フォールバック分割で段落として採用する最小文字数。 */
+    private const val MIN_FALLBACK_PARAGRAPH_CHARS = 10
+
+    /** 空行（段落の区切り）。 */
+    private val BLANK_LINE = Regex("\n[ \t\u00A0\u3000]*\n")
+
+    /** 段落内の空白列（改行含む）は半角スペース1つに畳む。 */
+    private val WHITESPACE_RUN = Regex("[\\s\u00A0\u3000]+")
 
     /** アイコン・ロゴ等のゴミ画像とみなすURLキーワード。 */
     private val IMAGE_JUNK_KEYWORDS = listOf(
@@ -99,16 +115,40 @@ object ArticleFetcher {
         // 先頭にリード画像（og:image）
         if (ogImage.isNotEmpty()) addImage(ogImage)
 
-        // 本文中の段落と画像を文書順に収集する
+        // 本文中の段落と画像を文書順に収集する。
+        // ブロック要素（p・見出し・引用・リスト項目）ごとに独立した Text ブロックにし、
+        // 要素内の <br><br> でも分割する。ブロック要素同士は絶対に結合しない。
         val paragraphs = mutableListOf<String>()
-        for (el in root.select("p, img")) {
+        val blockEls = root.select("p, h2, h3, h4, blockquote, li, img")
+        val blockElSet = blockEls.toSet()
+        for (el in blockEls) {
             if (el.tagName() == "img") {
                 addImage(bestImageUrl(el))
+                continue
+            }
+            // 他のブロック要素に内包される要素（引用中の p 等）は二重に数えない
+            if (el.parents().any { it in blockElSet }) continue
+            val minChars = if (el.tagName().startsWith("h")) {
+                MIN_HEADING_CHARS
             } else {
-                val t = el.text().trim()
-                if (t.length >= 30) {
-                    paragraphs.add(t)
-                    blocks.add(ArticleBlock.Text(t))
+                MIN_PARAGRAPH_CHARS
+            }
+            for (para in splitParagraphs(structuredText(el))) {
+                if (para.length >= minChars) {
+                    paragraphs.add(para)
+                    blocks.add(ArticleBlock.Text(para))
+                }
+            }
+        }
+
+        // ブロック要素から段落が取れなかった場合は、ルート全体を構造付きで
+        // テキスト化して段落に分割する。本文が div 直下に <br> 区切りで
+        // 書かれているページ（NHK 等）でも段落が潰れないようにするため。
+        if (paragraphs.isEmpty()) {
+            for (para in splitParagraphs(structuredText(root))) {
+                if (para.length >= MIN_FALLBACK_PARAGRAPH_CHARS) {
+                    paragraphs.add(para)
+                    blocks.add(ArticleBlock.Text(para))
                 }
             }
         }
@@ -122,11 +162,39 @@ object ArticleFetcher {
             .replace("\n{3,}".toRegex(), "\n\n")
             .trim()
         if (cleaned.length < MIN_BODY_CHARS) return null
-        // 段落が取れなかった場合は本文全体を1ブロックとして末尾に置く
+        // それでも段落に分けられなかった場合は本文全体を1ブロックとして末尾に置く
         if (paragraphs.isEmpty()) {
             blocks.add(ArticleBlock.Text(cleaned))
         }
         return Article(title, cleaned, url, blocks)
+    }
+
+    /**
+     * 要素内のテキストを、段落構造を保った形で取り出す。
+     * <br> は改行に、ブロック要素の開始位置には空行マーカーに変換してから
+     * wholeText で読む。これにより <br><br> 区切りや div 区切りの本文でも
+     * 段落が潰れない（text() は改行情報を落として全文を1つに繋げてしまう）。
+     */
+    private fun structuredText(el: Element): String {
+        val work = el.clone()
+        work.select("br").forEach { it.replaceWith(TextNode("\n")) }
+        work.select(
+            "div, section, article, p, h1, h2, h3, h4, h5, h6, li, blockquote, figure, figcaption"
+        ).forEach { it.prependText("\n\n") }
+        return work.wholeText()
+    }
+
+    /**
+     * 構造付きテキストを段落に分割する。空行で区切られた塊を1段落とし、
+     * 段落内の空白列（改行含む）は半角スペースに畳む。空の段落は捨てる。
+     */
+    private fun splitParagraphs(raw: String): List<String> {
+        val result = mutableListOf<String>()
+        for (chunk in raw.split(BLANK_LINE)) {
+            val para = chunk.replace(WHITESPACE_RUN, " ").trim()
+            if (para.isNotEmpty()) result.add(para)
+        }
+        return result
     }
 
     /**

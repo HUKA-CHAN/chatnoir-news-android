@@ -163,14 +163,17 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun addTextBlock(text: String) {
-        contentContainer.addView(TextView(this).apply {
+        val paragraph = TextView(this).apply {
             this.text = text
             textSize = 16f
             setTextColor(Ui.TEXT_MAIN)
             typeface = AppFont.regular(this@ReaderActivity)
             setLineSpacing(0f, 1.5f)
-            setPadding(0, dp(6), 0, dp(6))
-        })
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) } // 段落間は12dp空ける
+        }
+        contentContainer.addView(paragraph)
     }
 
     private fun addImageBlock(imageUrl: String) {
