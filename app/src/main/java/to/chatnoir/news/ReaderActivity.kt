@@ -54,7 +54,7 @@ class ReaderActivity : AppCompatActivity() {
             text = fallbackTitle
             textSize = 22f
             setTextColor(Ui.TEXT_MAIN)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = AppFont.bold(this@ReaderActivity)
             setLineSpacing(0f, 1.2f)
         }
         sourceChip = TextView(this).apply {
@@ -66,6 +66,7 @@ class ReaderActivity : AppCompatActivity() {
             text = formatPubDate(pubDate)
             textSize = 12f
             setTextColor(Ui.TEXT_SUB)
+            typeface = AppFont.regular(this@ReaderActivity)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(dp(8), 0, 0, 0) }
@@ -79,6 +80,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         openOriginalButton = Button(this).apply {
             text = "元の記事を開く"
+            typeface = AppFont.bold(this@ReaderActivity)
             setTextColor(Color.WHITE)
             background = Ui.roundedRect(this@ReaderActivity, Ui.NAVY, 8)
             layoutParams = LinearLayout.LayoutParams(
@@ -165,6 +167,7 @@ class ReaderActivity : AppCompatActivity() {
             this.text = text
             textSize = 16f
             setTextColor(Ui.TEXT_MAIN)
+            typeface = AppFont.regular(this@ReaderActivity)
             setLineSpacing(0f, 1.5f)
             setPadding(0, dp(6), 0, dp(6))
         })

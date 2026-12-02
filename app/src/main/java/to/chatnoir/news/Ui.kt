@@ -50,6 +50,7 @@ object Ui {
     /** 出典名などを表示する小さな角丸チップ（バッジ）として TextView を整える。 */
     fun styleChip(chip: TextView) {
         val context = chip.context
+        chip.typeface = AppFont.regular(context)
         chip.background = roundedRect(context, CHIP_BG, 8)
         chip.setTextColor(NAVY)
         chip.textSize = 11f

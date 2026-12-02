@@ -8,11 +8,19 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
-/** 設定（DNSモード、チャンネル構成）の保存。 */
+/** 設定（DNSモード、チャンネル構成、フォント）の保存。 */
 object Prefs {
+
+    /** フォント選択。同梱の BIZ UDPゴシックか、端末のシステムフォント設定か。 */
+    enum class FontChoice(val label: String) {
+        BUNDLED("BIZ UDPゴシック（同梱）"),
+        SYSTEM("端末の設定に従う")
+    }
+
     private const val FILE = "news_prefs"
     private const val KEY_DNS_MODE = "dns_mode"
     private const val KEY_CHANNELS = "channels_state"
+    private const val KEY_FONT_MODE = "font_mode"
 
     fun dnsMode(context: Context): NetClient.DnsMode {
         val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -25,6 +33,19 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putString(KEY_DNS_MODE, mode.name).apply()
         NetClient.invalidate()
+    }
+
+    /** フォント選択（キー: font_mode、デフォルト: BUNDLED = BIZ UDPゴシック同梱）。 */
+    fun fontChoice(context: Context): FontChoice {
+        val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_FONT_MODE, FontChoice.BUNDLED.name)
+        return runCatching { FontChoice.valueOf(name ?: "") }
+            .getOrDefault(FontChoice.BUNDLED)
+    }
+
+    fun setFontChoice(context: Context, choice: FontChoice) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_FONT_MODE, choice.name).apply()
     }
 
     fun channelsState(context: Context): String? =

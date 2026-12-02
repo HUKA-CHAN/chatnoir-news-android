@@ -29,12 +29,13 @@ class ChannelSettingsActivity : AppCompatActivity() {
             text = "チャンネルの管理"
             textSize = 20f
             setTextColor(Ui.NAVY)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = AppFont.bold(this@ChannelSettingsActivity)
         })
         root.addView(TextView(this).apply {
             text = "チェックを外すとタブに表示されません。↑↓で並び替えます。"
             textSize = 13f
             setTextColor(Ui.TEXT_SUB)
+            typeface = AppFont.regular(this@ChannelSettingsActivity)
             setPadding(0, dp(4), 0, dp(8))
         })
         val listView = ListView(this).apply {
@@ -77,10 +78,12 @@ class ChannelSettingsActivity : AppCompatActivity() {
             val name = TextView(this@ChannelSettingsActivity).apply {
                 text = entry.channel.name
                 textSize = 16f
+                typeface = AppFont.regular(this@ChannelSettingsActivity)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val up = Button(this@ChannelSettingsActivity).apply {
                 text = "↑"
+                typeface = AppFont.regular(this@ChannelSettingsActivity)
                 isEnabled = position > 0
                 setOnClickListener {
                     if (position > 0) {
@@ -93,6 +96,7 @@ class ChannelSettingsActivity : AppCompatActivity() {
             }
             val down = Button(this@ChannelSettingsActivity).apply {
                 text = "↓"
+                typeface = AppFont.regular(this@ChannelSettingsActivity)
                 isEnabled = position < entries.size - 1
                 setOnClickListener {
                     if (position < entries.size - 1) {

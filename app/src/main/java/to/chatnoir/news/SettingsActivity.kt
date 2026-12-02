@@ -35,13 +35,13 @@ class SettingsActivity : AppCompatActivity() {
             text = "設定"
             textSize = 20f
             setTextColor(Ui.NAVY)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = AppFont.bold(this@SettingsActivity)
         })
         column.addView(TextView(this).apply {
             text = "DNS（広告・危険サイトのフィルタ）"
             textSize = 16f
             setTextColor(Ui.NAVY)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = AppFont.bold(this@SettingsActivity)
             setPadding(0, dp(20), 0, dp(4))
         })
         column.addView(TextView(this).apply {
@@ -49,6 +49,7 @@ class SettingsActivity : AppCompatActivity() {
                 "広告・トラッカー・フィッシング等のドメインは解決の段階で遮断されます。" +
                 "このフィルタが効くのは本アプリ内の通信だけです。"
             textSize = 13f
+            typeface = AppFont.regular(this@SettingsActivity)
         })
 
         val current = Prefs.dnsMode(this)
@@ -60,6 +61,7 @@ class SettingsActivity : AppCompatActivity() {
             val button = RadioButton(this).apply {
                 text = mode.label
                 textSize = 15f
+                typeface = AppFont.regular(this@SettingsActivity)
                 id = mode.ordinal + 1
                 isChecked = mode == current
             }
@@ -72,14 +74,52 @@ class SettingsActivity : AppCompatActivity() {
         column.addView(group)
 
         column.addView(TextView(this).apply {
+            text = "フォント"
+            textSize = 16f
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(TextView(this).apply {
+            text = "アプリ内の文字に使うフォントです。「端末の設定に従う」を選ぶと、端末のシステムフォントで表示します。"
+            textSize = 13f
+            typeface = AppFont.regular(this@SettingsActivity)
+        })
+        val currentFont = Prefs.fontChoice(this)
+        val fontGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        for (choice in Prefs.FontChoice.values()) {
+            val button = RadioButton(this).apply {
+                text = choice.label
+                textSize = 15f
+                typeface = AppFont.regular(this@SettingsActivity)
+                id = choice.ordinal + 1
+                isChecked = choice == currentFont
+            }
+            fontGroup.addView(button)
+        }
+        fontGroup.setOnCheckedChangeListener { _, checkedId ->
+            val choice = Prefs.FontChoice.values().getOrNull(checkedId - 1)
+                ?: return@setOnCheckedChangeListener
+            if (choice != Prefs.fontChoice(this)) {
+                Prefs.setFontChoice(this, choice)
+                recreate() // 設定画面自体の文字にもすぐ反映する
+            }
+        }
+        column.addView(fontGroup)
+
+        column.addView(TextView(this).apply {
             text = "チャンネル"
             textSize = 16f
             setTextColor(Ui.NAVY)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = AppFont.bold(this@SettingsActivity)
             setPadding(0, dp(24), 0, dp(4))
         })
         column.addView(Button(this).apply {
             text = "チャンネルの管理（表示・並び替え）"
+            typeface = AppFont.regular(this@SettingsActivity)
             setOnClickListener {
                 startActivity(Intent(this@SettingsActivity, ChannelSettingsActivity::class.java))
             }
