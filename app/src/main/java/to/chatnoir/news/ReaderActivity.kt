@@ -36,8 +36,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private var articleUrl: String = ""
 
-    /** 表示済み記事画像の知覚ハッシュ（内容ベースの重複排除用）。メインスレッドからのみ触る。 */
-    private val displayedImageHashes = mutableListOf<Long>()
+    /** 表示済み記事画像のフィンガープリント（内容ベースの重複排除用）。メインスレッドからのみ触る。 */
+    private val displayedFingerprints = mutableListOf<ThumbnailLoader.Fingerprint>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,7 +157,7 @@ class ReaderActivity : AppCompatActivity() {
     /** 段落と画像のブロック列を描画する。画像は非同期に読み込み、失敗したら表示しない。 */
     private fun renderBlocks(article: Article) {
         contentContainer.removeAllViews()
-        displayedImageHashes.clear()
+        displayedFingerprints.clear()
         val blocks = article.blocks.ifEmpty { listOf(ArticleBlock.Text(article.body)) }
         for (block in blocks) {
             when (block) {
@@ -192,15 +192,15 @@ class ReaderActivity : AppCompatActivity() {
         ThumbnailLoader.loadImage(this, imageUrl) { bitmap ->
             if (bitmap != null && !isFinishing) {
                 // 内容ベースの重複排除: 別URL・別クロップで配信された同じ写真は、
-                // 知覚ハッシュ（aHash）が近ければ同一とみなして表示しない（先に表示した方を残す）。
-                // ハッシュ対象外の小さい画像は従来どおり表示する。
-                val hash = ThumbnailLoader.aHash(bitmap)
-                if (hash != null) {
-                    val isDuplicate = displayedImageHashes.any {
-                        ThumbnailLoader.hammingDistance(it, hash) <= DUPLICATE_HASH_DISTANCE
+                // フィンガープリントの距離が近ければ同一とみなして表示しない（先に表示した方を残す）。
+                // 判定対象外の小さい画像は従来どおり表示する。
+                val fingerprint = ThumbnailLoader.fingerprint(bitmap)
+                if (fingerprint != null) {
+                    val isDuplicate = displayedFingerprints.any {
+                        ThumbnailLoader.fingerprintDistance(it, fingerprint) <= DUPLICATE_HASH_DISTANCE
                     }
                     if (isDuplicate) return@loadImage // ImageView は GONE のまま（空白は残らない）
-                    displayedImageHashes.add(hash)
+                    displayedFingerprints.add(fingerprint)
                 }
                 // 画像全体が収まるよう、幅は本文幅・高さは最大 MAX_IMAGE_HEIGHT_DP に収まるサイズへ縮小する
                 val maxWidth = contentContainer.width.takeIf { it > 0 }
@@ -239,9 +239,9 @@ class ReaderActivity : AppCompatActivity() {
         /** 記事画像の表示高さの上限（dp）。縦長写真でも画面を占有しないようにする。 */
         private const val MAX_IMAGE_HEIGHT_DP = 240
 
-        /** aHash のハミング距離がこの値以下なら同じ写真とみなす（64bit中）。
-         *  帯除去後の同一写真の実測は距離 3、別写真（地図グラフィック）との
-         *  距離は 37 だったため、スクショのノイズ分を見込んで 10 とする。 */
+        /** フィンガープリントの距離がこの値以下なら同じ写真とみなす（64bit中）。
+         *  実測: 帯付きの同一写真で距離 3、別アスペクト（16:9 と 3:2）配信の
+         *  同一写真で距離 5、別写真との距離は 15 以上だったため 10 とする。 */
         private const val DUPLICATE_HASH_DISTANCE = 10
 
         const val EXTRA_LINK = "link"

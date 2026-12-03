@@ -272,6 +272,94 @@ object ThumbnailLoader {
     /** 2つの aHash のハミング距離（異なるビット数、0〜64）。 */
     fun hammingDistance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
 
+    /**
+     * 重複判定用の画像フィンガープリント。
+     * レターボックス除去後の画像について、アスペクト比と 64×64 グレースケールを保持する。
+     * ビットマップそのものは保持しないので、記事内の全画像分を保持しても軽い。
+     */
+    class Fingerprint(val aspect: Float, val gray: DoubleArray)
+
+    /**
+     * 画像の [Fingerprint] を返す。長辺が [MIN_HASH_EDGE] 未満の小さい画像は null（判定対象外）。
+     * 帯付き・別解像度でも、[fingerprintDistance] でアスペクト違いのクロップまで含めて比較できる。
+     */
+    fun fingerprint(bitmap: Bitmap): Fingerprint? {
+        if (maxOf(bitmap.width, bitmap.height) < MIN_HASH_EDGE) return null
+        val target = trimLetterbox(bitmap)
+        val aspect = target.width.toFloat() / target.height.toFloat()
+        val small = Bitmap.createScaledBitmap(target, 64, 64, true)
+        val pixels = IntArray(64 * 64)
+        small.getPixels(pixels, 0, 64, 0, 0, 64, 64)
+        small.recycle()
+        if (target !== bitmap) target.recycle()
+        val gray = DoubleArray(64 * 64) { i ->
+            val p = pixels[i]
+            0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+        }
+        return Fingerprint(aspect, gray)
+    }
+
+    /** 64×64 グレースケールの部分領域 (x0, y0, w, h) を 8×8 へ平均プーリングして aHash 化する。 */
+    private fun hash8(gray: DoubleArray, x0: Int, y0: Int, w: Int, h: Int): Long {
+        val cells = DoubleArray(64)
+        for (by in 0 until 8) {
+            for (bx in 0 until 8) {
+                val sx = x0 + bx * w / 8
+                val ex = maxOf(sx + 1, x0 + (bx + 1) * w / 8)
+                val sy = y0 + by * h / 8
+                val ey = maxOf(sy + 1, y0 + (by + 1) * h / 8)
+                var sum = 0.0
+                var count = 0
+                for (y in sy until ey) {
+                    for (x in sx until ex) {
+                        sum += gray[y * 64 + x]
+                        count++
+                    }
+                }
+                cells[by * 8 + bx] = sum / count
+            }
+        }
+        val mean = cells.average()
+        var result = 0L
+        for (i in cells.indices) {
+            if (cells[i] >= mean) result = result or (1L shl i)
+        }
+        return result
+    }
+
+    /** [src] のグリッドを [targetAspect] に合わせて中央クロップした領域のハッシュ。 */
+    private fun hash8CroppedToAspect(src: Fingerprint, targetAspect: Float): Long {
+        val a = src.aspect
+        return when {
+            a < targetAspect -> { // 縦が余る → 行を中央で切り取る
+                val rows = Math.round(64 * a / targetAspect).coerceIn(1, 64)
+                hash8(src.gray, 0, (64 - rows) / 2, 64, rows)
+            }
+            a > targetAspect -> { // 横が余る → 列を中央で切り取る
+                val cols = Math.round(64 * targetAspect / a).coerceIn(1, 64)
+                hash8(src.gray, (64 - cols) / 2, 0, cols, 64)
+            }
+            else -> hash8(src.gray, 0, 0, 64, 64)
+        }
+    }
+
+    /**
+     * 2つのフィンガープリントの距離（0〜64、小さいほど似ている）。
+     * 全画面同士に加え、片方をもう片方のアスペクト比へ中央クロップした場合の
+     * 距離も測り、最小値を返す。同じ写真が 16:9 と 3:2 のような別アスペクトで
+     * 配信されても（片方が中央クロップ版でも）同一と判定できる。
+     * 実測（2026-12-03、Yahoo!ニュースの同一写真ペア）: 別アスペクト配信で距離 5、
+     * 別写真との距離は 15 以上。
+     */
+    fun fingerprintDistance(a: Fingerprint, b: Fingerprint): Int {
+        val fullA = hash8(a.gray, 0, 0, 64, 64)
+        val fullB = hash8(b.gray, 0, 0, 64, 64)
+        val dFull = hammingDistance(fullA, fullB)
+        val dA = hammingDistance(hash8CroppedToAspect(b, a.aspect), fullA)
+        val dB = hammingDistance(hash8CroppedToAspect(a, b.aspect), fullB)
+        return minOf(dFull, dA, dB)
+    }
+
     private fun cacheDir(context: Context): File {
         val dir = File(context.cacheDir, "thumbs")
         if (!dir.exists()) dir.mkdirs()
