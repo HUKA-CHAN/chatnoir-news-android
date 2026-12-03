@@ -178,18 +178,81 @@ object ThumbnailLoader {
     private const val MIN_HASH_EDGE = 100
 
     /**
+     * 画像の周りの無地の帯（レターボックス）を除去したビットマップを返す。
+     * 帯がない場合は元のビットマップをそのまま返す（呼び出し側は同一性で判断する）。
+     * 64×64 の縮小版で端の行・列を調べ、輝度のばらつきが小さく明るい
+     * （平均 200 以上）か暗い（平均 40 以下）列・行を帯とみなして切り落とす。
+     * 写真そのものの端（空や壁など）が均一な場合も切り落とし得るが、
+     * ハッシュ化の前処理だけに使い表示には影響しない。切り落としが
+     * 片側 40% を超える場合は誤検出とみなし元のまま返す。
+     */
+    private fun trimLetterbox(bitmap: Bitmap): Bitmap {
+        val preview = Bitmap.createScaledBitmap(bitmap, 64, 64, true)
+        val pixels = IntArray(64 * 64)
+        preview.getPixels(pixels, 0, 64, 0, 0, 64, 64)
+        preview.recycle()
+        val gray = DoubleArray(64 * 64) { i ->
+            val p = pixels[i]
+            0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+        }
+        fun isUniformLine(values: DoubleArray): Boolean {
+            val mean = values.average()
+            if (mean < 200.0 && mean > 40.0) return false
+            val variance = values.sumOf { (it - mean) * (it - mean) } / values.size
+            return variance < 64.0 // 標準偏差 8 未満
+        }
+        var left = 0
+        while (left < 25) {
+            val col = DoubleArray(64) { y -> gray[y * 64 + left] }
+            if (!isUniformLine(col)) break
+            left++
+        }
+        var right = 63
+        while (right > left) {
+            val col = DoubleArray(64) { y -> gray[y * 64 + right] }
+            if (!isUniformLine(col)) break
+            right--
+        }
+        var top = 0
+        while (top < 25) {
+            val row = DoubleArray(64) { x -> gray[top * 64 + x] }
+            if (!isUniformLine(row)) break
+            top++
+        }
+        var bottom = 63
+        while (bottom > top) {
+            val row = DoubleArray(64) { x -> gray[bottom * 64 + x] }
+            if (!isUniformLine(row)) break
+            bottom--
+        }
+        if (left == 0 && right == 63 && top == 0 && bottom == 63) return bitmap
+        val x = left * bitmap.width / 64
+        val y = top * bitmap.height / 64
+        val w = (right + 1) * bitmap.width / 64 - x
+        val h = (bottom + 1) * bitmap.height / 64 - y
+        if (w < bitmap.width / 2 || h < bitmap.height / 2) return bitmap
+        return Bitmap.createBitmap(bitmap, x, y, w, h)
+    }
+
+    /**
      * 画像の知覚ハッシュ（average hash）を返す。
      * 8×8 のグレースケールへ縮小し、各画素の輝度を平均と比較して 64bit に畳む。
      * 同じ写真の別クロップ・別解像度・別CDN配信でも近い値になるため、
      * URL では判別できない内容ベースの重複判定に使える。
+     * 配信元によっては写真の左右（または上下）に無地の帯が付いた状態で
+     * 届くことがあり（Yahoo!ニュースの本文画像など）、帯を含めたままでは
+     * 同じ写真でもハッシュが大きく離れるため、[trimLetterbox] で帯を除いてから
+     * ハッシュ化する（2026-12-03 の実機報告: 帯付きの同一写真で距離19→3）。
      * 長辺が [MIN_HASH_EDGE] 未満の小さい画像は null（判定対象外）。
      */
     fun aHash(bitmap: Bitmap): Long? {
         if (maxOf(bitmap.width, bitmap.height) < MIN_HASH_EDGE) return null
-        val small = Bitmap.createScaledBitmap(bitmap, 8, 8, true)
+        val target = trimLetterbox(bitmap)
+        val small = Bitmap.createScaledBitmap(target, 8, 8, true)
         val pixels = IntArray(64)
         small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
         small.recycle()
+        if (target !== bitmap) target.recycle()
         val grays = DoubleArray(64)
         var sum = 0.0
         for (i in pixels.indices) {

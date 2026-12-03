@@ -239,8 +239,10 @@ class ReaderActivity : AppCompatActivity() {
         /** 記事画像の表示高さの上限（dp）。縦長写真でも画面を占有しないようにする。 */
         private const val MAX_IMAGE_HEIGHT_DP = 240
 
-        /** aHash のハミング距離がこの値以下なら同じ写真とみなす（64bit中）。 */
-        private const val DUPLICATE_HASH_DISTANCE = 6
+        /** aHash のハミング距離がこの値以下なら同じ写真とみなす（64bit中）。
+         *  帯除去後の同一写真の実測は距離 3、別写真（地図グラフィック）との
+         *  距離は 37 だったため、スクショのノイズ分を見込んで 10 とする。 */
+        private const val DUPLICATE_HASH_DISTANCE = 10
 
         const val EXTRA_LINK = "link"
         const val EXTRA_TITLE = "title"
