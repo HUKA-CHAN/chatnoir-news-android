@@ -327,37 +327,48 @@ object ThumbnailLoader {
         return result
     }
 
-    /** [src] のグリッドを [targetAspect] に合わせて中央クロップした領域のハッシュ。 */
-    private fun hash8CroppedToAspect(src: Fingerprint, targetAspect: Float): Long {
+    /** クロップ位置のアンカー（余り方向の開始位置の割合）。中央とは限らないため複数試す。 */
+    private val CROP_ANCHORS = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+
+    /**
+     * [src] のグリッドを [targetAspect] に合わせてクロップした領域のハッシュ群。
+     * クロップ位置は中央とは限らない（上寄せ・下寄せの帯状クロップもある）ため、
+     * [CROP_ANCHORS] の各位置で切り取って全部返す。
+     */
+    private fun hash8CroppedToAspect(src: Fingerprint, targetAspect: Float): List<Long> {
         val a = src.aspect
         return when {
-            a < targetAspect -> { // 縦が余る → 行を中央で切り取る
+            a < targetAspect -> { // 縦が余る → 行を切り取る
                 val rows = Math.round(64 * a / targetAspect).coerceIn(1, 64)
-                hash8(src.gray, 0, (64 - rows) / 2, 64, rows)
+                CROP_ANCHORS.map { t -> hash8(src.gray, 0, Math.round((64 - rows) * t), 64, rows) }
             }
-            a > targetAspect -> { // 横が余る → 列を中央で切り取る
+            a > targetAspect -> { // 横が余る → 列を切り取る
                 val cols = Math.round(64 * targetAspect / a).coerceIn(1, 64)
-                hash8(src.gray, (64 - cols) / 2, 0, cols, 64)
+                CROP_ANCHORS.map { t -> hash8(src.gray, Math.round((64 - cols) * t), 0, cols, 64) }
             }
-            else -> hash8(src.gray, 0, 0, 64, 64)
+            else -> listOf(hash8(src.gray, 0, 0, 64, 64))
         }
     }
 
     /**
      * 2つのフィンガープリントの距離（0〜64、小さいほど似ている）。
-     * 全画面同士に加え、片方をもう片方のアスペクト比へ中央クロップした場合の
+     * 全画面同士に加え、片方をもう片方のアスペクト比へクロップした場合の
      * 距離も測り、最小値を返す。同じ写真が 16:9 と 3:2 のような別アスペクトで
-     * 配信されても（片方が中央クロップ版でも）同一と判定できる。
+     * 配信されても、2.44:1 のような帯状クロップ（上寄せ・下寄せ）でも同一と判定できる。
      * 実測（2026-12-03、Yahoo!ニュースの同一写真ペア）: 別アスペクト配信で距離 5、
-     * 別写真との距離は 15 以上。
+     * 帯状クロップで距離 1、別写真との距離は 17 以上。
      */
     fun fingerprintDistance(a: Fingerprint, b: Fingerprint): Int {
         val fullA = hash8(a.gray, 0, 0, 64, 64)
         val fullB = hash8(b.gray, 0, 0, 64, 64)
-        val dFull = hammingDistance(fullA, fullB)
-        val dA = hammingDistance(hash8CroppedToAspect(b, a.aspect), fullA)
-        val dB = hammingDistance(hash8CroppedToAspect(a, b.aspect), fullB)
-        return minOf(dFull, dA, dB)
+        var best = hammingDistance(fullA, fullB)
+        for (h in hash8CroppedToAspect(b, a.aspect)) {
+            best = minOf(best, hammingDistance(h, fullA))
+        }
+        for (h in hash8CroppedToAspect(a, b.aspect)) {
+            best = minOf(best, hammingDistance(h, fullB))
+        }
+        return best
     }
 
     private fun cacheDir(context: Context): File {
