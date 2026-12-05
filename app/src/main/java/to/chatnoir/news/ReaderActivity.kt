@@ -33,6 +33,7 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var dateView: TextView
     private lateinit var contentContainer: LinearLayout
     private lateinit var openOriginalButton: Button
+    private lateinit var shareButton: Button
 
     private var articleUrl: String = ""
 
@@ -88,14 +89,43 @@ class ReaderActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             background = Ui.roundedRect(this@ReaderActivity, Ui.NAVY, 8)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(14), 0, 0) }
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { setMargins(0, 0, dp(4), 0) }
             setOnClickListener {
                 val intent = Intent(this@ReaderActivity, WebViewActivity::class.java).apply {
                     putExtra(WebViewActivity.EXTRA_URL, articleUrl)
                 }
                 startActivity(intent)
             }
+        }
+        shareButton = Button(this).apply {
+            text = "共有"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.bold(this@ReaderActivity)
+            setTextColor(Color.WHITE)
+            background = Ui.roundedRect(this@ReaderActivity, Ui.NAVY, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { setMargins(dp(4), 0, 0, 0) }
+            setOnClickListener {
+                // articleUrl は取得後に resolvedUrl へ差し替わるため、
+                // 解決済みURLがあればそれを、無ければ元のリンクを共有する。
+                val title = titleView.text.toString()
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, "$title\n$articleUrl")
+                }
+                startActivity(Intent.createChooser(shareIntent, "共有"))
+            }
+        }
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(14), 0, 0) }
+            addView(openOriginalButton)
+            addView(shareButton)
         }
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -113,7 +143,7 @@ class ReaderActivity : AppCompatActivity() {
             ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) }
             addView(titleView)
             addView(metaRow)
-            addView(openOriginalButton)
+            addView(buttonRow)
             addView(progress)
             addView(contentContainer)
         }
@@ -139,7 +169,12 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun loadArticle(link: String, fallbackTitle: String) {
         executor.execute {
-            val article = ArticleFetcher.fetchArticle(this, link)
+            // 本文キャッシュがあればネットワーク取得をせず即表示する（ニュース記事は静的なため）。
+            // なければ取得し、成功したら次回用にキャッシュへ保存する。
+            val article = NewsCache.loadBody(this, link)
+                ?: ArticleFetcher.fetchArticle(this, link)?.also {
+                    NewsCache.saveBody(this, link, it)
+                }
             mainHandler.post {
                 progress.visibility = View.GONE
                 if (article == null) {

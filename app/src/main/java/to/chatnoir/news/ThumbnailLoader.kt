@@ -25,6 +25,9 @@ object ThumbnailLoader {
     /** 画像ビューア用デコードの長辺の上限（px）。拡大表示でも粗くならないよう大きめにする。 */
     private const val MAX_EDGE_LARGE = 2048
 
+    /** 画像ディスクキャッシュ（cacheDir/news_img/）の容量上限。超えたら古い順に消す。 */
+    private const val MAX_IMAGE_CACHE_BYTES = 100L * 1024 * 1024
+
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val memCache = LruCache<String, Bitmap>(48)
@@ -87,9 +90,14 @@ object ThumbnailLoader {
         imageUrl: String,
         maxEdge: Int = MAX_EDGE
     ): Bitmap? {
-        val cacheFile = File(cacheDir(context), hash(key) + ".img")
+        val dir = cacheDir(context)
+        val cacheFile = File(dir, hash(key) + ".img")
         if (cacheFile.isFile) {
-            decodeFile(cacheFile, maxEdge)?.let { return it }
+            decodeFile(cacheFile, maxEdge)?.let {
+                // ヒットしたら最終利用時刻を更新し、LRU 削除の対象から遠ざける
+                cacheFile.setLastModified(System.currentTimeMillis())
+                return it
+            }
         }
         val bytes = try {
             NetClient.getBytes(context, imageUrl, 6 * 1024 * 1024)
@@ -98,6 +106,7 @@ object ThumbnailLoader {
         }
         try {
             cacheFile.writeBytes(bytes)
+            pruneImageCache(dir)
         } catch (e: Exception) {
             // キャッシュ保存の失敗は無視
         }
@@ -106,9 +115,13 @@ object ThumbnailLoader {
 
     private fun loadInternal(context: Context, item: NewsItem): Bitmap? {
         // ディスクキャッシュ（画像バイト列そのまま）
-        val cacheFile = File(cacheDir(context), hash(item.link) + ".img")
+        val dir = cacheDir(context)
+        val cacheFile = File(dir, hash(item.link) + ".img")
         if (cacheFile.isFile) {
-            decodeFile(cacheFile)?.let { return it }
+            decodeFile(cacheFile)?.let {
+                cacheFile.setLastModified(System.currentTimeMillis())
+                return it
+            }
         }
         val pageUrl = resolvedUrlCache[item.link]
             ?: run {
@@ -132,10 +145,27 @@ object ThumbnailLoader {
         }
         try {
             cacheFile.writeBytes(bytes)
+            pruneImageCache(dir)
         } catch (e: Exception) {
             // キャッシュ保存の失敗は無視
         }
         return decodeBytes(bytes)
+    }
+
+    /** ディスクキャッシュの合計が上限を超えていたら、最終利用の古いファイルから消す。 */
+    private fun pruneImageCache(dir: File) {
+        try {
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= MAX_IMAGE_CACHE_BYTES) return
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (total <= MAX_IMAGE_CACHE_BYTES) break
+                val length = file.length()
+                if (file.delete()) total -= length
+            }
+        } catch (e: Exception) {
+            // 失敗は無視
+        }
     }
 
     private fun decodeFile(file: File, maxEdge: Int = MAX_EDGE): Bitmap? = try {
@@ -372,7 +402,7 @@ object ThumbnailLoader {
     }
 
     private fun cacheDir(context: Context): File {
-        val dir = File(context.cacheDir, "thumbs")
+        val dir = File(context.cacheDir, "news_img")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }

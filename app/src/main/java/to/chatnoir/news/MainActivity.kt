@@ -300,10 +300,27 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.isRefreshing = true
         showStatus("読み込み中…")
         executor.execute {
+            // 強制更新でなければ、まずディスクキャッシュを表示してから裏で最新を取り直す
+            var showedCache = false
+            if (!force) {
+                val diskItems = NewsCache.loadList(this, channel.id)
+                if (!diskItems.isNullOrEmpty()) {
+                    showedCache = true
+                    mainHandler.post {
+                        if (currentChannel?.id != channel.id) return@post
+                        itemsByChannel[channel.id] = diskItems
+                        adapter.submit(diskItems)
+                        hideStatus()
+                    }
+                }
+            }
             val items = try {
                 RssFetcher.fetch(this, channel)
             } catch (e: Exception) {
                 null
+            }
+            if (items != null) {
+                NewsCache.saveList(this, channel.id, items)
             }
             mainHandler.post {
                 if (currentChannel?.id != channel.id) {
@@ -312,8 +329,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 swipeRefresh.isRefreshing = false
                 if (items == null) {
-                    showStatus("ニュースを取得できませんでした。通信状態を確認して「更新」を押してください。")
-                    adapter.submit(itemsByChannel[channel.id].orEmpty())
+                    // キャッシュを表示済みならそのまま見せ続け、エラー表示にはしない
+                    if (!showedCache) {
+                        showStatus("ニュースを取得できませんでした。通信状態を確認して「更新」を押してください。")
+                        adapter.submit(itemsByChannel[channel.id].orEmpty())
+                    }
                 } else {
                     itemsByChannel[channel.id] = items
                     adapter.submit(items)
