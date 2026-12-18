@@ -5,6 +5,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.nio.charset.Charset
@@ -19,7 +22,9 @@ data class Article(
     val title: String,
     val body: String,
     val resolvedUrl: String,
-    val blocks: List<ArticleBlock> = emptyList()
+    val blocks: List<ArticleBlock> = emptyList(),
+    /** 読了目安（分）。pureNews の readTimeMinutes 相当（450文字/分）。 */
+    val readTimeMinutes: Int = 1
 )
 
 /**
@@ -61,6 +66,10 @@ object ArticleFetcher {
         if (GoogleNewsResolver.isGoogleNewsUrl(url)) {
             GoogleNewsResolver.resolve(context, url)?.let { candidates.add(it) }
         }
+        // Yahoo!ニュース pickup リンクは配信元記事へリダイレクト解決する（pureNews 統合）
+        if (url.contains("news.yahoo.co.jp/pickup/")) {
+            NetClient.resolveRedirect(context, url)?.let { candidates.add(it) }
+        }
         candidates.add(url)
         for (candidate in candidates.distinct()) {
             val article = fetchFromUrl(context, candidate)
@@ -85,7 +94,7 @@ object ArticleFetcher {
         return try {
             val bytes = NetClient.getBytes(context, url, MAX_HTML_BYTES)
             val doc = parseHtml(bytes, url)
-            extract(doc, url)
+            extract(context, doc, url)
         } catch (e: Exception) {
             null
         }
@@ -136,12 +145,14 @@ object ArticleFetcher {
         return length == 0 || badCount * 100 > length
     }
 
-    private fun extract(doc: Document, url: String): Article? {
+    private fun extract(context: Context, doc: Document, url: String): Article? {
         val title = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: doc.title().trim()
         val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("abs:content")
             ?.trim().orEmpty()
+        // JSON-LD の articleBody（pureNews 統合）。script を消す前に拾う。
+        val jsonLdParagraphs = extractJsonLdArticleBody(doc)
         doc.select("script, style, nav, header, footer, aside, form, iframe, noscript, svg, button").remove()
         val root = pickContentRoot(doc.body() ?: return null)
 
@@ -181,9 +192,12 @@ object ArticleFetcher {
                 MIN_PARAGRAPH_CHARS
             }
             for (para in splitParagraphs(structuredText(el))) {
-                if (para.length >= minChars) {
-                    paragraphs.add(para)
-                    blocks.add(ArticleBlock.Text(para))
+                if (para.length >= minChars && !isBoilerplate(para)) {
+                    // 長い段落は日本語段落整形で読みやすく分割する（pureNews 統合）
+                    for (piece in JapaneseParagraphFormatter.format(listOf(para))) {
+                        paragraphs.add(piece)
+                        blocks.add(ArticleBlock.Text(piece))
+                    }
                 }
             }
         }
@@ -193,11 +207,34 @@ object ArticleFetcher {
         // 書かれているページ（NHK 等）でも段落が潰れないようにするため。
         if (paragraphs.isEmpty()) {
             for (para in splitParagraphs(structuredText(root))) {
-                if (para.length >= MIN_FALLBACK_PARAGRAPH_CHARS) {
-                    paragraphs.add(para)
-                    blocks.add(ArticleBlock.Text(para))
+                if (para.length >= MIN_FALLBACK_PARAGRAPH_CHARS && !isBoilerplate(para)) {
+                    for (piece in JapaneseParagraphFormatter.format(listOf(para))) {
+                        paragraphs.add(piece)
+                        blocks.add(ArticleBlock.Text(piece))
+                    }
                 }
             }
+        }
+
+        // DOM抽出が薄い場合は JSON-LD articleBody の方が長いときに差し替える
+        val domLength = paragraphs.sumOf { it.length }
+        val jsonLdLength = jsonLdParagraphs.sumOf { it.length }
+        if (jsonLdLength > domLength && jsonLdLength >= 80) {
+            val formatted = JapaneseParagraphFormatter.format(jsonLdParagraphs)
+            // 画像ブロックは残し、テキストだけ JSON-LD 由来へ置き換える
+            val imageBlocks = blocks.filterIsInstance<ArticleBlock.Image>()
+            blocks.clear()
+            blocks.addAll(imageBlocks)
+            paragraphs.clear()
+            for (piece in formatted) {
+                paragraphs.add(piece)
+                blocks.add(ArticleBlock.Text(piece))
+            }
+        }
+
+        // Yahoo!ニュースの2ページ目があれば本文を連結する（pureNews 統合）
+        if (url.contains("news.yahoo.co.jp/articles/")) {
+            appendYahooNextPage(context, doc, paragraphs, blocks)
         }
 
         val text = if (paragraphs.isNotEmpty()) {
@@ -213,7 +250,93 @@ object ArticleFetcher {
         if (paragraphs.isEmpty()) {
             blocks.add(ArticleBlock.Text(cleaned))
         }
-        return Article(title, cleaned, url, blocks)
+        val readTime = (cleaned.length / 450).coerceIn(1, 20)
+        return Article(title, cleaned, url, blocks, readTime)
+    }
+
+    /** 定型文・会員誘導などのボイラープレート段落かどうか（pureNews 統合）。 */
+    private fun isBoilerplate(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("cookie") ||
+            lower.contains("javascript") ||
+            lower.contains("all rights reserved") ||
+            lower.contains("copyright ©") ||
+            lower.contains("プライバシーポリシー") ||
+            lower.contains("利用規約") ||
+            lower.contains("会員登録") ||
+            lower.contains("ログインすると") ||
+            lower.contains("有料会員") ||
+            lower.contains("関連記事") ||
+            lower.contains("yahoo! japan id") ||
+            lower.contains("あなたの閲覧履歴") ||
+            lower.startsWith("pr:") ||
+            lower.startsWith("【pr】")
+    }
+
+    /** JSON-LD（application/ld+json）の articleBody から段落を取り出す。 */
+    private fun extractJsonLdArticleBody(doc: Document): List<String> {
+        val bodies = mutableListOf<String>()
+        for (script in doc.select("script[type=application/ld+json]")) {
+            val raw = script.data().trim()
+            if (raw.isEmpty()) continue
+            try {
+                collectArticleBody(JSONTokener(raw).nextValue(), bodies)
+            } catch (e: Exception) {
+                // 壊れたJSON-LDは無視
+            }
+        }
+        val longest = bodies.maxByOrNull { it.length } ?: return emptyList()
+        return longest.replace("\r\n", "\n").replace("\r", "\n")
+            .split(Regex("""\n+"""))
+            .map { it.trim() }
+            .filter { it.length >= 10 && !isBoilerplate(it) }
+    }
+
+    private fun collectArticleBody(node: Any?, out: MutableList<String>) {
+        when (node) {
+            is JSONObject -> {
+                val body = node.optString("articleBody").trim()
+                if (body.length >= 40) out.add(body)
+                node.optJSONArray("@graph")?.let { collectArticleBody(it, out) }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) collectArticleBody(node.opt(i), out)
+            }
+        }
+    }
+
+    /** Yahoo!ニュース記事の ?page=2 を取得して段落を末尾へ連結する。 */
+    private fun appendYahooNextPage(
+        context: Context,
+        doc: Document,
+        paragraphs: MutableList<String>,
+        blocks: MutableList<ArticleBlock>
+    ) {
+        try {
+            val nextUrl = doc.select("a[href]")
+                .map { it.attr("abs:href") }
+                .firstOrNull { it.contains("news.yahoo.co.jp/articles/") && it.contains("page=2") }
+                ?: return
+            val bytes = NetClient.getBytes(context, nextUrl, MAX_HTML_BYTES)
+            val nextDoc = parseHtml(bytes, nextUrl)
+            nextDoc.select("script, style, nav, header, footer, aside, form, iframe, noscript, svg, button")
+                .remove()
+            val root = pickContentRoot(nextDoc.body() ?: return)
+            val seen = paragraphs.toSet()
+            for (el in root.select("p, h2, h3, blockquote")) {
+                for (para in splitParagraphs(structuredText(el))) {
+                    if (para.length < MIN_PARAGRAPH_CHARS || isBoilerplate(para)) continue
+                    for (piece in JapaneseParagraphFormatter.format(listOf(para))) {
+                        if (piece !in seen && piece !in paragraphs) {
+                            paragraphs.add(piece)
+                            blocks.add(ArticleBlock.Text(piece))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // 2ページ目が取れなくても1ページ目の本文で表示する
+        }
     }
 
     /**

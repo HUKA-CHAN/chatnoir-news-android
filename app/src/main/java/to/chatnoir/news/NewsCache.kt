@@ -97,6 +97,7 @@ object NewsCache {
                 put("title", article.title)
                 put("body", article.body)
                 put("resolvedUrl", article.resolvedUrl)
+                put("readTimeMinutes", article.readTimeMinutes)
                 put("blocks", blocks)
             }
             bodyFile(context, link).writeText(root.toString(), Charsets.UTF_8)
@@ -128,7 +129,8 @@ object NewsCache {
                 title = root.optString("title"),
                 body = body,
                 resolvedUrl = root.optString("resolvedUrl").ifBlank { link },
-                blocks = blocks
+                blocks = blocks,
+                readTimeMinutes = root.optInt("readTimeMinutes", 1).coerceIn(1, 20)
             )
         } catch (e: Exception) {
             null
@@ -146,6 +148,15 @@ object NewsCache {
             for (file in newestFirst.drop(MAX_BODY_FILES)) {
                 file.delete()
             }
+        } catch (e: Exception) {
+            // 失敗は無視
+        }
+    }
+
+    /** 一覧・本文キャッシュをすべて消す（設定画面のキャッシュ削除用）。 */
+    fun clearAll(context: Context) {
+        try {
+            cacheDir(context).listFiles()?.forEach { it.delete() }
         } catch (e: Exception) {
             // 失敗は無視
         }

@@ -65,15 +65,81 @@ object AdBlock {
         "smaato.net",
         "mopub.com",
         "pangle.io",
-        "adnwif.s3.amazonaws.com"
+        "adnwif.s3.amazonaws.com",
+        // pureNews の AdDomainFilter から統合した日本の広告・計測ネットワーク等
+        "popin.cc",
+        "logly.co.jp",
+        "gmossp-sp.jp",
+        "nend.net",
+        "ladsp.com",
+        "genieessp.jp",
+        "adstir.com",
+        "kauli.net",
+        "b92.yahoo.co.jp",
+        "b97.yahoo.co.jp",
+        "ads-twitter.com",
+        "connect.facebook.net",
+        "an.facebook.com",
+        "adsrvr.org",
+        "fout.jp",
+        "bypass.jp",
+        "ad-cloud.jp",
+        "assoc-amazon.jp",
+        "a8.net",
+        "valuecommerce.com",
+        "accesstrade.net",
+        "moshimo.com",
+        "appsflyer.com",
+        "adjust.com",
+        "chartbeat.com",
+        "hotjar.com",
+        "clarity.ms",
+        "branch.io",
+        "sentry.io",
+        "piano.io",
+        "tinypass.com",
+        "googletagservices.com",
+    )
+
+    /** 広告系サブドメインの接頭辞（pureNews の AdDomainFilter から統合）。 */
+    private val AD_SUBDOMAIN_PREFIXES = listOf(
+        "ad.", "ads.", "adx.", "adserver.", "adsystem.", "pagead.",
+        "tracking.", "tracker.", "analytics.", "metrics.", "pixel.",
+        "beacon.", "ssp.", "dsp.", "rtb.", "prebid."
+    )
+
+    /** ファーストパーティドメインでも広告配信とみなすURLパス（pureNews から統合）。 */
+    private val AD_URL_KEYWORDS = listOf(
+        "/ads/", "/adserver", "/pagead/", "/doubleclick/", "/googlesyndication",
+        "/prebid", "/sponsored/", "/affiliate/", "ad_unit=", "adslot=",
+        "google_ads", "yads_"
+    )
+
+    /** PR・タイアップ等のプロモーション見出し（pureNews の isPromotionalHeadline）。 */
+    private val PR_TITLE_REGEX = Regex(
+        """^(\s*[\[\(【]?\s*(PR|AD|広告|タイアップ|Sponsored)\s*[\]\)】]?[\s:：\-]|.*【PR】)""",
+        RegexOption.IGNORE_CASE
     )
 
     /** ホスト名がブロック対象（完全一致またはサブドメイン）かどうか。 */
     fun isBlockedHost(host: String): Boolean {
-        val h = host.lowercase()
+        val h = host.lowercase().trimEnd('.')
+        if (h.isEmpty()) return false
         for (blocked in BLOCKED_HOSTS) {
             if (h == blocked || h.endsWith(".$blocked")) return true
         }
-        return false
+        return AD_SUBDOMAIN_PREFIXES.any { h.startsWith(it) }
     }
+
+    /** URL全体が広告リクエストらしいかどうか（ホスト＋パス判定）。 */
+    fun isBlockedUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        val host = lower.substringAfter("://", "").substringBefore('/').substringBefore(':')
+        if (host.isNotEmpty() && isBlockedHost(host)) return true
+        return AD_URL_KEYWORDS.any { lower.contains(it) }
+    }
+
+    /** 見出しがPR・タイアップ等のプロモーションかどうか。 */
+    fun isPromotionalHeadline(title: String): Boolean =
+        PR_TITLE_REGEX.containsMatchIn(title)
 }

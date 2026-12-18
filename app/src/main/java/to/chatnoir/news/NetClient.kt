@@ -1,6 +1,7 @@
 package to.chatnoir.news
 
 import android.content.Context
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +31,15 @@ object Prefs {
     private const val KEY_CHANNELS = "channels_state"
     private const val KEY_FONT_MODE = "font_mode"
     private const val KEY_TEXT_SIZE = "text_size"
+    private const val KEY_FILTER_PR = "filter_pr"
+    private const val KEY_READER_THEME = "reader_theme"
+
+    /** リーダー画面のテーマ（pureNews の ReaderThemeMode 相当）。 */
+    enum class ReaderTheme(val label: String) {
+        PAPER("ライト（紙面）"),
+        SEPIA("セピア"),
+        DARK("ダーク")
+    }
 
     fun dnsMode(context: Context): NetClient.DnsMode {
         val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -73,6 +83,28 @@ object Prefs {
     /** 現在の文字サイズ倍率。 */
     fun textScale(context: Context): Float = textSizeChoice(context).scale
 
+    /** PR・タイアップ見出しを一覧から除外するか（pureNews の filterNativePr、既定ON）。 */
+    fun filterPr(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FILTER_PR, true)
+
+    fun setFilterPr(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FILTER_PR, enabled).apply()
+    }
+
+    fun readerTheme(context: Context): ReaderTheme {
+        val name = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_READER_THEME, ReaderTheme.PAPER.name)
+        return runCatching { ReaderTheme.valueOf(name ?: "") }
+            .getOrDefault(ReaderTheme.PAPER)
+    }
+
+    fun setReaderTheme(context: Context, theme: ReaderTheme) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_READER_THEME, theme.name).apply()
+    }
+
     fun channelsState(context: Context): String? =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_CHANNELS, null)
 
@@ -115,14 +147,14 @@ object NetClient {
         cached?.let { if (cachedMode == mode) return it }
         synchronized(this) {
             cached?.let { if (cachedMode == mode) return it }
-            val built = build(mode)
+            val built = build(context.applicationContext, mode)
             cached = built
             cachedMode = mode
             return built
         }
     }
 
-    private fun build(mode: DnsMode): OkHttpClient {
+    private fun build(context: Context, mode: DnsMode): OkHttpClient {
         val base = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
@@ -146,9 +178,98 @@ object NetClient {
                 .url(dohUrl.toHttpUrl())
                 .bootstrapDnsHosts(mode.bootstrapIps.map { InetAddress.getByName(it) })
                 .build()
-            base.dns(dns)
+            base.dns(LoggingDns(context, mode, dns))
+        } else {
+            base.dns(LoggingDns(context, mode, Dns.SYSTEM))
         }
         return base.build()
+    }
+
+    /**
+     * DNS解決を記録するラッパー（pureNews のDNSログ相当）。
+     * AdGuard等が広告ドメインを 0.0.0.0 / :: へ向けたら「遮断」として記録する。
+     * 既知の広告ホストも遮断扱いで記録する（解決自体は下位リゾルバに任せる）。
+     */
+    private class LoggingDns(
+        private val context: Context,
+        private val mode: DnsMode,
+        private val delegate: Dns
+    ) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val start = System.currentTimeMillis()
+            return try {
+                val result = delegate.lookup(hostname)
+                val latency = System.currentTimeMillis() - start
+                val sinkholed = result.isNotEmpty() && result.all { isSinkhole(it) }
+                val knownAd = AdBlock.isBlockedHost(hostname)
+                DnsLogStore.record(
+                    context, hostname,
+                    blocked = sinkholed || knownAd,
+                    reason = when {
+                        sinkholed -> "${mode.label}が遮断"
+                        knownAd -> "既知の広告・トラッカー"
+                        else -> "解決成功"
+                    },
+                    latencyMs = latency,
+                    modeLabel = mode.label
+                )
+                result
+            } catch (e: Exception) {
+                DnsLogStore.record(
+                    context, hostname, blocked = true,
+                    reason = "解決失敗（遮断の可能性）",
+                    latencyMs = System.currentTimeMillis() - start,
+                    modeLabel = mode.label
+                )
+                throw e
+            }
+        }
+
+        private fun isSinkhole(address: InetAddress): Boolean {
+            val host = address.hostAddress ?: return false
+            return host == "0.0.0.0" || host == "::" || host == "0:0:0:0:0:0:0:0"
+        }
+    }
+
+    /**
+     * 任意ドメインを現在のDNS設定で解決する（DNSシールド画面のライブ検証用）。
+     * 戻り値は (応答IP一覧, 遮断かどうか, 応答ms)。解決失敗時は null。
+     */
+    fun lookupHost(context: Context, hostname: String): Triple<List<String>, Boolean, Long>? {
+        val host = hostname.trim().lowercase()
+            .removePrefix("https://").removePrefix("http://")
+            .substringBefore('/').substringBefore(':')
+        if (host.isEmpty()) return null
+        val start = System.currentTimeMillis()
+        return try {
+            val addresses = get(context).dns.lookup(host)
+            val ips = addresses.mapNotNull { it.hostAddress }
+            val blocked = addresses.isNotEmpty() && addresses.all {
+                val h = it.hostAddress
+                h == "0.0.0.0" || h == "::" || h == "0:0:0:0:0:0:0:0"
+            } || AdBlock.isBlockedHost(host)
+            Triple(ips, blocked, System.currentTimeMillis() - start)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** リダイレクト先URLを1回だけ解決する（Yahoo! pickup 等の展開用）。 */
+    fun resolveRedirect(context: Context, url: String): String? {
+        return try {
+            val noRedirect = get(context).newBuilder().followRedirects(false).build()
+            val request = Request.Builder().url(url).head().build()
+            noRedirect.newCall(request).execute().use { response ->
+                if (response.code in 300..399) {
+                    val location = response.header("Location") ?: return null
+                    response.request.url.resolve(location)?.toString()
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** GETして本文を文字列で返す（失敗時は例外）。 */

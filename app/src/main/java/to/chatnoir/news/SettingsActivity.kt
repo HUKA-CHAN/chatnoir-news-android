@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.Toast
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -152,6 +154,86 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         column.addView(textSizeGroup)
+
+        column.addView(TextView(this).apply {
+            text = "PR記事の除外"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(CheckBox(this).apply {
+            text = "PR・タイアップ見出しを一覧から除外する"
+            Ui.setTextSize(this, 15f)
+            Ui.styleControl(this)
+            typeface = AppFont.regular(this@SettingsActivity)
+            isChecked = Prefs.filterPr(this@SettingsActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.setFilterPr(this@SettingsActivity, checked)
+            }
+        })
+
+        column.addView(TextView(this).apply {
+            text = "リーダーテーマ"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        val currentTheme = Prefs.readerTheme(this)
+        val themeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        for (theme in Prefs.ReaderTheme.values()) {
+            themeGroup.addView(RadioButton(this).apply {
+                text = theme.label
+                Ui.setTextSize(this, 15f)
+                Ui.styleControl(this)
+                typeface = AppFont.regular(this@SettingsActivity)
+                id = theme.ordinal + 1
+                isChecked = theme == currentTheme
+            })
+        }
+        themeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val theme = Prefs.ReaderTheme.values().getOrNull(checkedId - 1)
+                ?: return@setOnCheckedChangeListener
+            Prefs.setReaderTheme(this, theme)
+        }
+        column.addView(themeGroup)
+
+        column.addView(TextView(this).apply {
+            text = "保存記事とDNS"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(Button(this).apply {
+            text = "保存済みの記事"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.regular(this@SettingsActivity)
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, SavedActivity::class.java))
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "DNSシールド（統計・ログ・検証）"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.regular(this@SettingsActivity)
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, DnsShieldActivity::class.java))
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "記事キャッシュを削除"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.regular(this@SettingsActivity)
+            setOnClickListener {
+                NewsCache.clearAll(this@SettingsActivity)
+                Toast.makeText(this@SettingsActivity, "キャッシュを削除しました", Toast.LENGTH_SHORT).show()
+            }
+        })
 
         column.addView(TextView(this).apply {
             text = "チャンネル"

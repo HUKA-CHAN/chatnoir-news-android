@@ -38,6 +38,12 @@
         <activity
             android:name=".ChannelSettingsActivity"
             android:exported="false" />
+        <activity
+            android:name=".SavedActivity"
+            android:exported="false" />
+        <activity
+            android:name=".DnsShieldActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

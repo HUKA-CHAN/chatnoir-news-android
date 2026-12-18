@@ -23,8 +23,10 @@ import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -56,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     private val itemsByChannel = mutableMapOf<String, List<NewsItem>>()
     private val adapter = NewsAdapter()
     private var weatherLoaded = false
+    private var savedLinks: Set<String> = emptySet()
+    private var readLinks: Set<String> = emptySet()
+    private var searchMode = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +70,8 @@ class MainActivity : AppCompatActivity() {
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, position, _ ->
             val item = adapter.getItem(position)
+            SavedArticles.markRead(this, item.link)
+            readLinks = readLinks + item.link
             val intent = Intent(this, ReaderActivity::class.java).apply {
                 putExtra(ReaderActivity.EXTRA_LINK, item.link)
                 putExtra(ReaderActivity.EXTRA_TITLE, item.title)
@@ -73,12 +80,27 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(intent)
         }
-        swipeRefresh.setOnRefreshListener { currentChannel?.let { loadChannel(it, force = true) } }
+        // 長押しで保存（ブックマーク）の切り替え（pureNews 統合）
+        listView.setOnItemLongClickListener { _, _, position, _ ->
+            val item = adapter.getItem(position)
+            val saved = SavedArticles.toggle(this, item)
+            savedLinks = SavedArticles.savedLinks(this)
+            adapter.notifyDataSetChanged()
+            android.widget.Toast.makeText(
+                this, if (saved) "記事を保存しました" else "保存を解除しました",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            true
+        }
+        swipeRefresh.setOnRefreshListener { searchMode = false; currentChannel?.let { loadChannel(it, force = true) } }
         reloadChannels()
     }
 
     override fun onResume() {
         super.onResume()
+        savedLinks = SavedArticles.savedLinks(this)
+        readLinks = SavedArticles.readLinks(this)
+        adapter.notifyDataSetChanged()
         // フォント設定や文字サイズが変わっていたら画面を作り直して反映する
         val fontChoice = Prefs.fontChoice(this)
         val textScale = Prefs.textScale(this)
@@ -99,12 +121,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun headerButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
-        Ui.setTextSize(this, 14f)
+        Ui.setTextSize(this, 13f)
         typeface = AppFont.regular(this@MainActivity)
         setTextColor(Color.WHITE)
         setBackgroundColor(Color.TRANSPARENT)
         minWidth = 0
-        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setPadding(dp(6), dp(6), dp(6), dp(6))
         setOnClickListener { onClick() }
     }
 
@@ -140,6 +162,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             typeface = AppFont.bold(this@MainActivity)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        header.addView(headerButton("検索") { showSearchDialog() })
+        header.addView(headerButton("保存") {
+            startActivity(Intent(this@MainActivity, SavedActivity::class.java))
         })
         header.addView(headerButton("更新") { currentChannel?.let { loadChannel(it, force = true) } })
         header.addView(headerButton("設定") {
@@ -267,6 +293,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectChannel(channel: Channel) {
+        searchMode = false
         currentChannel = channel
         for (i in 0 until tabContainer.childCount) {
             val tab = tabContainer.getChildAt(i) as TextView
@@ -350,6 +377,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideStatus() {
         statusText.visibility = View.GONE
+    }
+
+    // ---- 記事検索（pureNews 統合: キャッシュ済み一覧＋保存記事から検索） ----
+
+    private fun showSearchDialog() {
+        val input = EditText(this).apply {
+            hint = "キーワード"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("記事を検索")
+            .setView(input)
+            .setPositiveButton("検索") { _, _ ->
+                val query = input.text.toString().trim()
+                if (query.isNotEmpty()) runSearch(query)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun runSearch(query: String) {
+        executor.execute {
+            val pool = LinkedHashMap<String, NewsItem>()
+            for (channel in Channels.ALL) {
+                NewsCache.loadList(this, channel.id)?.forEach { pool[it.link] = it }
+            }
+            itemsByChannel.values.flatten().forEach { pool[it.link] = it }
+            SavedArticles.list(this).forEach { pool[it.link] = it.toNewsItem() }
+            val q = query.lowercase()
+            val results = pool.values.filter {
+                it.title.lowercase().contains(q) || it.source.lowercase().contains(q)
+            }.sortedByDescending { RssFetcher.parsePubDateMillis(it.pubDate) }
+            mainHandler.post {
+                searchMode = true
+                weatherCard.visibility = View.GONE
+                adapter.submit(results)
+                showStatus("「$query」の検索結果: ${results.size}件（タブを押すと通常表示に戻ります）")
+            }
+        }
     }
 
     // ---- 天気カード（トップチャンネルのみ） ----
@@ -598,13 +664,18 @@ class MainActivity : AppCompatActivity() {
             }
             val item = items[position]
             titleView.text = item.title
+            // 既読は薄く、保存済みは日付欄に表示する
+            titleView.setTextColor(
+                if (item.link in readLinks) Ui.TEXT_SUB else Ui.TEXT_MAIN
+            )
             if (item.source.isNotBlank()) {
                 chipView.text = item.source
                 chipView.visibility = View.VISIBLE
             } else {
                 chipView.visibility = View.GONE
             }
-            dateView.text = formatPubDate(item.pubDate)
+            dateView.text = (if (item.link in savedLinks) "保存済み・" else "") +
+                formatPubDate(item.pubDate)
 
             thumb.visibility = View.GONE
             thumb.setImageBitmap(null)
@@ -626,14 +697,23 @@ class MainActivity : AppCompatActivity() {
         val date: TextView
     )
 
+    /** 相対時刻表示（pureNews の formatRelativeJapaneseTime 相当）。 */
     private fun formatPubDate(raw: String): String {
         if (raw.isBlank()) return ""
-        return try {
-            val parser = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US)
-            val date = parser.parse(raw) ?: return raw
-            SimpleDateFormat("M/d HH:mm", Locale.JAPAN).format(date)
-        } catch (e: Exception) {
-            raw
+        val millis = RssFetcher.parsePubDateMillis(raw)
+        if (millis <= 0L) return raw
+        val diffMs = (System.currentTimeMillis() - millis).coerceAtLeast(0L)
+        val minutes = diffMs / 60_000L
+        val hours = diffMs / 3_600_000L
+        val days = diffMs / 86_400_000L
+        return when {
+            minutes < 1 -> "たった今"
+            minutes < 60 -> "${minutes}分前"
+            hours < 24 -> "${hours}時間前"
+            days == 1L -> "昨日"
+            days < 7 -> "${days}日前"
+            else -> SimpleDateFormat("M/d HH:mm", Locale.JAPAN)
+                .format(java.util.Date(millis))
         }
     }
 

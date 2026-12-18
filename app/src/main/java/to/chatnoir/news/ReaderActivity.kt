@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -34,8 +35,31 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var contentContainer: LinearLayout
     private lateinit var openOriginalButton: Button
     private lateinit var shareButton: Button
+    private lateinit var saveButton: Button
+    private var fallbackItem: NewsItem? = null
 
     private var articleUrl: String = ""
+
+    // リーダーテーマ（pureNews 統合）: 背景・カード・本文・副次文字の色
+    private val theme = lazy { Prefs.readerTheme(this) }
+    private fun bgColor(): Int = when (theme.value) {
+        Prefs.ReaderTheme.PAPER -> Ui.BACKGROUND
+        Prefs.ReaderTheme.SEPIA -> android.graphics.Color.rgb(0xF3, 0xE9, 0xD2)
+        Prefs.ReaderTheme.DARK -> android.graphics.Color.rgb(0x12, 0x12, 0x12)
+    }
+    private fun cardColor(): Int = when (theme.value) {
+        Prefs.ReaderTheme.PAPER -> Ui.CARD
+        Prefs.ReaderTheme.SEPIA -> android.graphics.Color.rgb(0xFA, 0xF3, 0xE0)
+        Prefs.ReaderTheme.DARK -> android.graphics.Color.rgb(0x1E, 0x1E, 0x1E)
+    }
+    private fun mainTextColor(): Int = when (theme.value) {
+        Prefs.ReaderTheme.DARK -> android.graphics.Color.rgb(0xE8, 0xE8, 0xE8)
+        else -> Ui.TEXT_MAIN
+    }
+    private fun subTextColor(): Int = when (theme.value) {
+        Prefs.ReaderTheme.DARK -> android.graphics.Color.rgb(0xAA, 0xAA, 0xAA)
+        else -> Ui.TEXT_SUB
+    }
 
     /** 表示済み記事画像のフィンガープリント（内容ベースの重複排除用）。メインスレッドからのみ触る。 */
     private val displayedFingerprints = mutableListOf<ThumbnailLoader.Fingerprint>()
@@ -47,6 +71,8 @@ class ReaderActivity : AppCompatActivity() {
         val source = intent.getStringExtra(EXTRA_SOURCE).orEmpty()
         val pubDate = intent.getStringExtra(EXTRA_PUBDATE).orEmpty()
         articleUrl = link
+        fallbackItem = NewsItem(fallbackTitle, link, pubDate, source)
+        SavedArticles.markRead(this, link)
         setContentView(buildLayout(fallbackTitle, source, pubDate))
         loadArticle(link, fallbackTitle)
     }
@@ -57,7 +83,7 @@ class ReaderActivity : AppCompatActivity() {
         titleView = TextView(this).apply {
             text = fallbackTitle
             Ui.setTextSize(this, 22f)
-            setTextColor(Ui.TEXT_MAIN)
+            setTextColor(mainTextColor())
             typeface = AppFont.bold(this@ReaderActivity)
             setLineSpacing(0f, 1.2f)
         }
@@ -69,7 +95,7 @@ class ReaderActivity : AppCompatActivity() {
         dateView = TextView(this).apply {
             text = formatPubDate(pubDate)
             Ui.setTextSize(this, 12f)
-            setTextColor(Ui.TEXT_SUB)
+            setTextColor(subTextColor())
             typeface = AppFont.regular(this@ReaderActivity)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -119,6 +145,29 @@ class ReaderActivity : AppCompatActivity() {
                 startActivity(Intent.createChooser(shareIntent, "共有"))
             }
         }
+        saveButton = Button(this).apply {
+            text = if (SavedArticles.isSaved(this@ReaderActivity, articleUrl)) "保存済み" else "保存"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.bold(this@ReaderActivity)
+            setTextColor(Color.WHITE)
+            background = Ui.roundedRect(this@ReaderActivity, Ui.ACCENT, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { setMargins(dp(4), 0, 0, 0) }
+            setOnClickListener {
+                val base = fallbackItem ?: return@setOnClickListener
+                // 解決済みURLで保存すると一覧のリンクと一致しなくなるため、
+                // 保存キーは元リンク（fallbackItem.link）を使う
+                val item = base.copy(title = titleView.text.toString().ifBlank { base.title })
+                val saved = SavedArticles.toggle(this@ReaderActivity, item)
+                text = if (saved) "保存済み" else "保存"
+                Toast.makeText(
+                    this@ReaderActivity,
+                    if (saved) "記事を保存しました" else "保存を解除しました",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -126,6 +175,7 @@ class ReaderActivity : AppCompatActivity() {
             ).apply { setMargins(0, dp(14), 0, 0) }
             addView(openOriginalButton)
             addView(shareButton)
+            addView(saveButton)
         }
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -136,7 +186,7 @@ class ReaderActivity : AppCompatActivity() {
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.roundedRect(this@ReaderActivity, Ui.CARD, 12, Ui.DIVIDER)
+            background = Ui.roundedRect(this@ReaderActivity, cardColor(), 12, Ui.DIVIDER)
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -148,7 +198,7 @@ class ReaderActivity : AppCompatActivity() {
             addView(contentContainer)
         }
         return ScrollView(this).apply {
-            setBackgroundColor(Ui.BACKGROUND)
+            setBackgroundColor(bgColor())
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -182,6 +232,10 @@ class ReaderActivity : AppCompatActivity() {
                     return@post
                 }
                 articleUrl = article.resolvedUrl
+                if (article.readTimeMinutes > 0) {
+                    dateView.text = (dateView.text.toString() +
+                        "　約${article.readTimeMinutes}分で読めます").trim()
+                }
                 if (article.title.isNotBlank()) titleView.text = article.title
                 else if (fallbackTitle.isNotBlank()) titleView.text = fallbackTitle
                 renderBlocks(article)
@@ -206,7 +260,7 @@ class ReaderActivity : AppCompatActivity() {
         val paragraph = TextView(this).apply {
             this.text = text
             Ui.setTextSize(this, 16f)
-            setTextColor(Ui.TEXT_MAIN)
+            setTextColor(mainTextColor())
             typeface = AppFont.regular(this@ReaderActivity)
             setLineSpacing(0f, 1.5f)
             layoutParams = LinearLayout.LayoutParams(

@@ -30,13 +30,20 @@ class WebViewActivity : AppCompatActivity() {
         if (url.isNotBlank()) webView.loadUrl(url)
     }
 
-    private class AdBlockWebViewClient : WebViewClient() {
+    private inner class AdBlockWebViewClient : WebViewClient() {
         override fun shouldInterceptRequest(
             view: WebView?,
             request: WebResourceRequest?
         ): WebResourceResponse? {
-            val host = request?.url?.host?.lowercase() ?: return null
-            if (AdBlock.isBlockedHost(host)) {
+            val url = request?.url?.toString() ?: return null
+            val host = request.url.host?.lowercase() ?: return null
+            // ホスト判定に加え、広告パス（/ads/ 等）でも遮断する（pureNews 統合）
+            if (AdBlock.isBlockedHost(host) || AdBlock.isBlockedUrl(url)) {
+                DnsLogStore.record(
+                    this@WebViewActivity, host, blocked = true,
+                    reason = "WebViewで遮断", latencyMs = 0,
+                    modeLabel = Prefs.dnsMode(this@WebViewActivity).label
+                )
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
             return null
