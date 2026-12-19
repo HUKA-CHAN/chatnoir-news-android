@@ -44,6 +44,9 @@
         <activity
             android:name=".DnsShieldActivity"
             android:exported="false" />
+        <activity
+            android:name=".RadioActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

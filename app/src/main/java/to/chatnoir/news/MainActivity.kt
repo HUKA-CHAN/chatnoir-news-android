@@ -163,11 +163,13 @@ class MainActivity : AppCompatActivity() {
             typeface = AppFont.bold(this@MainActivity)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        header.addView(headerButton("ラジオ") {
+            startActivity(Intent(this@MainActivity, RadioActivity::class.java))
+        })
         header.addView(headerButton("検索") { showSearchDialog() })
         header.addView(headerButton("保存") {
             startActivity(Intent(this@MainActivity, SavedActivity::class.java))
         })
-        header.addView(headerButton("更新") { currentChannel?.let { loadChannel(it, force = true) } })
         header.addView(headerButton("設定") {
             startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
         })
@@ -358,7 +360,7 @@ class MainActivity : AppCompatActivity() {
                 if (items == null) {
                     // キャッシュを表示済みならそのまま見せ続け、エラー表示にはしない
                     if (!showedCache) {
-                        showStatus("ニュースを取得できませんでした。通信状態を確認して「更新」を押してください。")
+                        showStatus("ニュースを取得できませんでした。通信状態を確認して、下に引っ張って更新してください。")
                         adapter.submit(itemsByChannel[channel.id].orEmpty())
                     }
                 } else {

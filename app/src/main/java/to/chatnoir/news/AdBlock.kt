@@ -6,6 +6,20 @@ package to.chatnoir.news
  */
 object AdBlock {
 
+    /**
+     * フィルタ対象外の許可ホスト（最小限）。
+     * ラジオの edge-tts 合成先 speech.platform.bing.com は、フィルタ付きDNSで
+     * 遮断されると合成が端末TTSへ落ちてしまうため、広告遮断の対象から外す。
+     * ここに足すのはアプリ自身が使う必須ホストだけにすること（広告遮断を弱めない）。
+     */
+    private val ALLOWED_HOSTS = setOf(
+        "speech.platform.bing.com"
+    )
+
+    /** ホスト名が許可リスト（フィルタ対象外）かどうか。完全一致のみ。 */
+    fun isAllowedHost(host: String): Boolean =
+        host.lowercase().trimEnd('.') in ALLOWED_HOSTS
+
     private val BLOCKED_HOSTS = listOf(
         "doubleclick.net",
         "googlesyndication.com",
@@ -125,6 +139,7 @@ object AdBlock {
     fun isBlockedHost(host: String): Boolean {
         val h = host.lowercase().trimEnd('.')
         if (h.isEmpty()) return false
+        if (isAllowedHost(h)) return false
         for (blocked in BLOCKED_HOSTS) {
             if (h == blocked || h.endsWith(".$blocked")) return true
         }
@@ -135,6 +150,7 @@ object AdBlock {
     fun isBlockedUrl(url: String): Boolean {
         val lower = url.lowercase()
         val host = lower.substringAfter("://", "").substringBefore('/').substringBefore(':')
+        if (host.isNotEmpty() && isAllowedHost(host)) return false
         if (host.isNotEmpty() && isBlockedHost(host)) return true
         return AD_URL_KEYWORDS.any { lower.contains(it) }
     }

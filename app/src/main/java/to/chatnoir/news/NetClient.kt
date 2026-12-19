@@ -7,6 +7,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** 設定（DNSモード、チャンネル構成、フォント、文字サイズ）の保存。 */
@@ -186,6 +188,70 @@ object NetClient {
     }
 
     /**
+     * 許可ホスト（[AdBlock.isAllowedHost]、edge-tts の speech.platform.bing.com 等）
+     * 専用のDNS。フィルタ付きDNS（AdGuard等）を通さず、まず端末の通常DNS、
+     * 失敗・sinkhole（0.0.0.0 / ::）ならフィルタなしDoH（Google、ブートストラップIP直結）、
+     * それも失敗したら直近に成功したアドレスのキャッシュで解決する。
+     * 実機で「冒頭は合成OK、途中から UnknownHostException」となった対策で、
+     * 一度解決できればその後のDNS不調でも合成を続けられる。
+     * 許可ホスト以外には使わないこと（広告遮断を弱めないため）。
+     */
+    val allowedHostDns: Dns = object : Dns {
+        private val cache = ConcurrentHashMap<String, List<InetAddress>>()
+
+        @Volatile
+        private var unfilteredDoh: Dns? = null
+
+        private fun doh(): Dns {
+            unfilteredDoh?.let { return it }
+            synchronized(this) {
+                unfilteredDoh?.let { return it }
+                val bootstrap = OkHttpClient.Builder()
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build()
+                val built = DnsOverHttps.Builder()
+                    .client(bootstrap)
+                    .url("https://dns.google/dns-query".toHttpUrl())
+                    .bootstrapDnsHosts(
+                        listOf("8.8.8.8", "8.8.4.4").map { InetAddress.getByName(it) }
+                    )
+                    .build()
+                unfilteredDoh = built
+                return built
+            }
+        }
+
+        private fun usable(addresses: List<InetAddress>): List<InetAddress> =
+            addresses.filter {
+                val host = it.hostAddress
+                host != "0.0.0.0" && host != "::" && host != "0:0:0:0:0:0:0:0"
+            }
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            val host = hostname.lowercase().trimEnd('.')
+            var lastError: Exception? = null
+            // 1) 端末の通常DNS（フィルタ付きDoHは通らない）
+            // 2) フィルタなしDoH
+            for (resolver in listOf<() -> Dns>({ Dns.SYSTEM }, { doh() })) {
+                try {
+                    val result = usable(resolver().lookup(host))
+                    if (result.isNotEmpty()) {
+                        cache[host] = result
+                        return result
+                    }
+                    lastError = UnknownHostException("sinkholed: $host")
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+            // 3) 直近に成功したアドレス（DNSが途中から引けなくなった場合の保険）
+            cache[host]?.let { return it }
+            throw lastError ?: UnknownHostException(host)
+        }
+    }
+
+    /**
      * DNS解決を記録するラッパー（pureNews のDNSログ相当）。
      * AdGuard等が広告ドメインを 0.0.0.0 / :: へ向けたら「遮断」として記録する。
      * 既知の広告ホストも遮断扱いで記録する（解決自体は下位リゾルバに任せる）。
@@ -197,6 +263,27 @@ object NetClient {
     ) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val start = System.currentTimeMillis()
+            // 許可ホスト（edge-tts等）はフィルタ付きDNSを通さず専用経路で解決する
+            if (AdBlock.isAllowedHost(hostname)) {
+                return try {
+                    val result = allowedHostDns.lookup(hostname)
+                    DnsLogStore.record(
+                        context, hostname, blocked = false,
+                        reason = "許可リスト（フィルタ対象外）",
+                        latencyMs = System.currentTimeMillis() - start,
+                        modeLabel = mode.label
+                    )
+                    result
+                } catch (e: Exception) {
+                    DnsLogStore.record(
+                        context, hostname, blocked = true,
+                        reason = "解決失敗（許可リスト）",
+                        latencyMs = System.currentTimeMillis() - start,
+                        modeLabel = mode.label
+                    )
+                    throw e
+                }
+            }
             return try {
                 val result = delegate.lookup(hostname)
                 val latency = System.currentTimeMillis() - start

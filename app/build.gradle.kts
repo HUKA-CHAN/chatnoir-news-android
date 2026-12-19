@@ -13,6 +13,10 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+        ndk {
+            // ラジオ統合（LiteRT-LM）のネイティブライブラリ容量削減のため arm64 のみ
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -54,4 +58,8 @@ dependencies {
     // フィルタ付きDNS (DNS over HTTPS) 経由のHTTPクライアント
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    // AIお好みパーソナルラジオ統合: 台本生成のローカルLLMとコルーチン
+    // （edge-tts 合成は既存の okhttp を共用）
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 }
