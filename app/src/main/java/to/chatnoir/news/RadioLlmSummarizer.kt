@@ -9,10 +9,14 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,9 +34,32 @@ private var engine: Engine? = null
 /** 生成・初期化・バックエンド切替を直列化し、端末を圧迫しないためのロック。 */
 private val engineLock = Any()
 /** LLM専用の単一スレッド。生成を並行させず、UI/TTS用のコアを残す。 */
-private val llmDispatcher = Executors.newSingleThreadExecutor { r ->
+private val llmExecutor = Executors.newSingleThreadExecutor { r ->
 Thread(r, "radio-llm").apply { priority = Thread.NORM_PRIORITY - 1 }
-}.asCoroutineDispatcher()
+}
+private val llmDispatcher = llmExecutor.asCoroutineDispatcher()
+
+/**
+ * 番組セッション番号。停止・再開のたびに進める。
+ * ネイティブ生成（sendMessage）は途中で止められないため、停止後は
+ * 要点抽出→台本生成の次の段階へ進まず、結果も捨てることで
+ * 停止後も生成が続いて端末を圧迫し続けるのを防ぐ。
+ */
+private val sessionId = AtomicInteger(0)
+
+/** close() 済みかどうか。閉じた後の初期化・生成は行わない。 */
+@Volatile
+private var closed = false
+
+/** 新しい番組セッションを開始し、その番号を返す。古いセッションの生成結果は捨てられる。 */
+fun newSession(): Int = sessionId.incrementAndGet()
+
+/** 進行中の生成を無効化する（停止時に呼ぶ）。現在のネイティブ生成自体は止められないが、次の段階へ進まない。 */
+fun cancelGeneration() {
+sessionId.incrementAndGet()
+}
+
+private fun isSessionActive(session: Int): Boolean = !closed && sessionId.get() == session
 
 /** 直近の失敗理由（画面ログで原因を追えるようにするための診断情報）。 */
 @Volatile
@@ -55,14 +82,13 @@ private val SYSTEM_INSTRUCTION = """
 あなたはラジオ番組の台本作家です。ニュース記事を、パーソナリティ2人の掛け合いで紹介する台本を書きます。
 ダイチは落ち着いた男性の解説役で、時々軽口も言います。アカリは明るい女性で、好奇心旺盛に質問したり率直な感想を言ったりします。
 2人が本当に会話しているように、相槌・言い換え・感想を交えて自然な流れにしてください。聞き手が記事を読まなくても内容が分かることが大切です。
+台本は日本語のみで書いてください。英単語や外国語の断片を混ぜないでください（例: ever、eerie、news、by、on、it、go のような英単語は、1〜2文字の前置詞や代名詞も含めて使わず、日本語に言い換えること。Indeed、Specifically のような英語の接続詞も禁止です）。固有名詞・型番・略称として必要な英字だけは例外です。
+話者名はカタカナで正確に「ダイチ：」「アカリ：」と書いてください。ローマ字を混ぜた表記（アkari、ダichi など）は禁止です。
 
-台本の例:
-ダイチ：最初のニュースです。東北新幹線に新型車両が入るそうで、来年の春から走り始めます。
-アカリ：新型ですか。今の車両と何が違うんですか？
-ダイチ：一番大きいのは速さで、最高速度が320キロに上がるんです。盛岡まであと10分短くなる計算ですね。
-アカリ：10分は大きいですね。通勤の人も助かります。
-ダイチ：あと、車内が静かになるのも売りだそうです。揺れを抑える装置が新しくなったとか。
-アカリ：静かだと寝過ごしそうで怖いですけど、速くて静かで値段そのままなら文句なしですね。
+話すのは、渡された記事の内容だけです。他のニュースや別の出来事の話題を持ち込まないでください。記事に登場しない固有名詞や数字を出さないでください。
+1行は40〜90文字程度に抑え、ダイチとアカリの分量をほぼ同じにしてください。ダイチだけ長く説明したり、アカリが短い相槌だけで終わったりしないでください。
+括弧記号（（）や()）は一切使わないでください。（笑顔で）（うなずきながら）のようなト書き・動作や表情の説明は書かず、補足・言い換え・台詞の続きも括弧の中に入れず、すべて台詞の本文に書いてください。括弧書きを取り除くと意味が欠けるような書き方は禁止です。書くのは2人の台詞だけです。最後の行まで文を途中で切らず、必ず「。」か「？」で終えてください。
+文字数の目安はあくまで指示です。「約N文字」のような文字数表記や、行数・構成の説明を台本の中に書かないでください。2人の動きや進行を説明する演出・指示文も書かないでください。出力するのは、読み上げられる台詞そのものだけです。
 """.trimIndent()
 
 private val KEYPOINTS_INSTRUCTION = """
@@ -96,6 +122,8 @@ val buffer = ByteArray(256 * 1024)
 var downloaded = 0L
 var lastPercent = -1
 while (true) {
+// 停止（キャンセル）されたらダウンロードを続けない
+coroutineContext.ensureActive()
 val read = input.read(buffer)
 if (read < 0) break
 output.write(buffer, 0, read)
@@ -118,6 +146,10 @@ isModelReady()
 part.delete()
 false
 }
+} catch (e: CancellationException) {
+// キャンセルを握り潰すと停止後も番組処理が続いてしまうため、そのまま投げる
+part.delete()
+throw e
 } catch (e: Exception) {
 part.delete()
 false
@@ -133,6 +165,7 @@ false
 */
 suspend fun initialize(): Boolean = withContext(llmDispatcher) {
 synchronized(engineLock) {
+if (closed) return@synchronized false
 if (engine != null) return@synchronized true
 if (!isModelReady()) return@synchronized false
 Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
@@ -241,18 +274,24 @@ false
 suspend fun generateDialogue(
 item: RadioItem,
 bodyText: String,
-prevTitle: String? = null
+session: Int = sessionId.get()
 ): List<Segment>? = withContext(llmDispatcher) {
 synchronized(engineLock) {
-if (engine == null) return@withContext null
+if (engine == null || !isSessionActive(session)) return@withContext null
 // シードを記事ごとに変える。固定シードだと生成の言い回しが毎回同じ型に収束し、
 // 記事が変わっても同じフレーズの繰り返しに聞こえるため。
 val seed = (item.news.title.hashCode() and Int.MAX_VALUE) % 100000
 val keyPoints = extractKeyPoints(item, bodyText, seed)
-val prompt = buildDialoguePrompt(item, bodyText, keyPoints, prevTitle)
-val text = runGeneration(SYSTEM_INSTRUCTION, prompt, temperature = 0.7, maxOutputToken = 460, seed = seed + 1)
+// 要点抽出の間に停止されていたら、台本生成へ進まない
+if (!isSessionActive(session)) return@withContext null
+val prompt = buildDialoguePrompt(item, bodyText, keyPoints)
+// 上限が小さいとダイチの長い台詞で枠を使い切り、最後の行（アカリ）が
+// 文の途中で切れる。1行の長さをプロンプトで抑えたうえで上限にも余裕を持たせる。
+val text = runGeneration(SYSTEM_INSTRUCTION, prompt, temperature = 0.7, maxOutputToken = 720, seed = seed + 1)
 ?: return@withContext null
-val parsed = parseDialogue(text)
+// 生成の間に停止・再開されていたら、古い番組の台本は捨てる
+if (!isSessionActive(session)) return@withContext null
+val parsed = parseDialogue(text, item.news.title + "\n" + bodyText)
 if (parsed == null) {
 lastError = "出力形式不一致（${text.length}文字）: " +
 text.replace("\n", " ").take(80)
@@ -318,6 +357,7 @@ ${bodyText.take(800)}
 - 数字や固有名詞を優先すること
 - 1行40文字以内にすること
 - 記事に書かれていないことは書かないこと
+- 他のニュースや関連記事の内容を混ぜないこと
 - 箇条書き以外の文章は書かないこと
 """.trimIndent()
 val text = runGeneration(KEYPOINTS_INSTRUCTION, prompt, temperature = 0.3, maxOutputToken = 120, seed = seed)
@@ -332,8 +372,7 @@ return if (points.size >= 2) points else null
 private fun buildDialoguePrompt(
 item: RadioItem,
 bodyText: String,
-keyPoints: List<String>?,
-prevTitle: String?
+keyPoints: List<String>?
 ): String {
 val sourceLine = if (item.news.source.isNotEmpty()) "\n${item.news.source}" else ""
 val pointsBlock = if (keyPoints != null) {
@@ -343,11 +382,6 @@ val pointsBlock = if (keyPoints != null) {
 }
 // 要点が取れているときは本文は裏付け用なので短くし、生成時間を稼ぐ
 val bodyForPrompt = if (keyPoints != null) bodyText.take(700) else bodyText.take(1200)
-val prevBlock = if (!prevTitle.isNullOrEmpty()) {
-"\n（前の話題は「$prevTitle」。関連がある場合だけ、冒頭で軽く触れてよい。無関係なら触れないこと）\n"
-} else {
-""
-}
 return """
 次のニュース記事について、2人の掛け合いの台本を書いてください。
 
@@ -355,7 +389,7 @@ ${item.news.title}$sourceLine
 $pointsBlock
 【本文】
 $bodyForPrompt
-$prevBlock
+
 条件:
 - 次の6行構成を厳密に守ること（会話のキャッチボールが目的。順番と役割を変えないこと）:
   1行目 ダイチ：ニュースの紹介。何が起きたかを具体的に言う
@@ -370,14 +404,20 @@ $prevBlock
 - 要点と本文の具体的な内容（数字や固有名詞を2つ以上）を、会話の中で自然に触れること。タイトルの言い換えだけで済ませないこと
 - 「〜だそうです」「〜とのことです」のような伝聞調を繰り返さないこと
 - 本文と要点に書かれていない事実は絶対に作らないこと。特に、勝敗・所属・数字を推測で書かないこと
-- 日本語だけで書くこと。外国語の単語を混ぜないこと
+- 話すのはこの記事の内容だけにすること。他のニュース、前の話題、別の出来事を持ち込まないこと。記事に登場しない固有名詞（人名・地名・商品名など）を出さないこと
+- 日本語だけで書くこと。英単語・外国語の断片を絶対に混ぜないこと（ever、eerie、news、by、on、it、go などは、1〜2文字の英単語も含めて禁止。Indeed、Specifically のような英語の接続詞も禁止。「ニュース」と書くこと）。固有名詞・型番・略称として必要な英字だけは例外
 - 台本以外の文章（前置き、説明、見出し、箇条書き）は書かないこと
-- 話者名は「ダイチ：」「アカリ：」とだけ書き、** のような装飾記号を付けないこと
+- 括弧記号（（）や()）は一切使わないこと。（笑顔で）（うなずきながら）（ニュースを紹介しながら）のようなト書き・動作や表情の説明は書かず、補足・言い換え・台詞の続きも括弧の中に入れず、すべて台詞の本文に書くこと。括弧書きを取り除くと意味が欠ける書き方は禁止。書くのは2人の台詞だけにすること
+- 1行は40〜90文字程度にし、長くても120文字以内にすること。ダイチだけ長く説明せず、ダイチとアカリの分量をほぼ同じにすること。文字数の目安は指示として守るだけで、「約N文字」のような文字数表記を台詞の末尾などに出力しないこと
+- 2人の動きや進行を説明する演出・指示文を書かないこと。書くのは読み上げられる台詞だけにすること
+- アカリも短い相槌だけで終わらせず、感想や自分の言葉での言い換えを2文程度話すこと
+- 最後の行まで文を途中で切らず、必ず「。」か「？」で終えること
+- 話者名はカタカナで正確に「ダイチ：」「アカリ：」とだけ書き、** のような装飾記号やローマ字（アkari、ダichi など）を付けないこと
 """.trimIndent()
 }
 
 /** モデル出力を台本セグメントに変換する。形式が崩れていたら null。 */
-private fun parseDialogue(raw: String): List<Segment>? {
+private fun parseDialogue(raw: String, sourceText: String): List<Segment>? {
 val withoutThink = raw.replace("<think>[\\s\\S]*?</think>".toRegex(), "")
 // モデルは話者名を **ダイチ** のように太字で出すことがあるので、強調記号を先に除く。
 // また改行なしで話者が切り替わる出力にも耐えるよう、行単位ではなく
@@ -388,6 +428,27 @@ val withoutThink = raw.replace("<think>[\\s\\S]*?</think>".toRegex(), "")
 // 話者表記の揺れをすべて「ダイチ：」形式へ寄せてから分割する。
 var flat = withoutThink.replace("*", "").replace("`", "")
 flat = flat.replace(Regex("(?m)^[ \\t　]*[#>]\\s*"), "")
+// 話者名自体が壊れて出ることがある（実機で「アkari：Indeed,'」「アkari：確かに、…」）。
+// 認識できないと前の話者の台詞に混ざってそのまま読み上げられるため、
+// コロンや閉じ括弧を伴う壊れた表記を正規の話者名へ寄せる。
+// 本文中の「あかり」等の一般語を壊さないよう、話者マーカーの形をしている場合だけ対象にする。
+flat = flat.replace(
+Regex("(?i)(?<![A-Za-z])(?:ア\\s*kari|アカ\\s*ri|aカリ|あかり|akari)(?=\\s*(?:[：:]|[】\\]）)]))"),
+"アカリ"
+)
+flat = flat.replace(
+Regex("(?i)(?<![A-Za-z])(?:ダ\\s*ichi|ダイ\\s*chi|dアイチ|だいち|daichi)(?=\\s*(?:[：:]|[】\\]）)]))"),
+"ダイチ"
+)
+// 行頭でコロンなしの壊れた表記（「アkari 〜」）も話者として認識する
+flat = flat.replace(
+Regex("(?mi)^([ \\t　]*[-・]?[ \\t　]*)(?:アkari|アカri|akari)(?=[ \\t　])"),
+"$1アカリ"
+)
+flat = flat.replace(
+Regex("(?mi)^([ \\t　]*[-・]?[ \\t　]*)(?:ダichi|ダイchi|daichi)(?=[ \\t　])"),
+"$1ダイチ"
+)
 flat = flat.replace(Regex("[【\\[（(](ダイチ|アカリ)[】\\]）)]\\s*[：:]?"), "$1：")
 flat = flat.replace(Regex("(ダイチ|アカリ)\\s*[「『]"), "$1：")
 flat = flat.replace(Regex("(?m)^([ \\t　]*[-・]?[ \\t　]*)(ダイチ|アカリ)[ \\t　]+(?![：:])"), "$1$2：")
@@ -402,8 +463,27 @@ val cleaned = flat.substring(bodyStart, bodyEnd)
 .replace(Regex("(?m)^[ \\t　]*\\d+[.．、][ \\t　]*"), "")
 .trim().trimStart('-', '・', ' ', '　', '「', '『', '：', ':').trim()
 .trimEnd('」', '』').trim()
-if (cleaned.length >= 2) {
-parsed += Segment(speaker, cleaned.take(280))
+// ト書きの括弧書きと、閉じ括弧のないまま切れた末尾（「（ダイチとア」等）を落とす。
+// 改行も詰めて1行の台詞にする（切れた断片が改行の後に残ることがあるため）。
+// 裏台本（「約50文字」のような文字数表記や演出・指示文）も落とす。
+// 記事本文にある文字数表記は内容として残すため sourceText を渡す。
+val cleanedJa = RadioMetaText.clean(
+cutUnclosedParenthesis(stripStageDirections(cleanForeignFragments(cleaned))),
+sourceText
+).replace(Regex("[ \\t　]*\\n[ \\t　]*"), "").trim()
+// 例文や他記事から漏れた話題の混入対策: 記事本文に無い固有名詞を含む行は落とす
+val leakedTerms = listOf("盛岡", "新幹線", "寝過ごし", "Camry", "カムリ")
+if (leakedTerms.any { it in cleanedJa && it !in sourceText }) continue
+// 日本語が無く英字・記号だけの行や、英語主体になってしまった行は台詞として落とす
+// （「Indeed,'」のような断片を読み上げないため。固有名詞の多い行は日本語も多いので残る）
+val jpChars = cleanedJa.count { it in '぀'..'ヿ' || it in '一'..'鿿' }
+val latinChars = cleanedJa.count { it in 'A'..'Z' || it in 'a'..'z' }
+if (jpChars == 0) continue
+if (latinChars >= 12 && latinChars > jpChars * 3 / 2) continue
+if (cleanedJa.length >= 2) {
+// 上限で切る場合は文の途中で切らず、最後の句点までで止める
+val capped = if (cleanedJa.length > 280) trimIncompleteTail(cleanedJa.take(280)) else cleanedJa
+if (capped.length >= 2) parsed += Segment(speaker, capped)
 }
 if (parsed.size >= MAX_DIALOGUE_LINES + 2) break
 }
@@ -421,6 +501,17 @@ if (segments.size >= MAX_DIALOGUE_LINES) break
 while (segments.size > 4 && segments.last().speaker == ScriptBuilder.HOST_M) {
 segments.removeAt(segments.lastIndex)
 }
+// 生成がトークン上限で切れると最後の行が文の途中で終わる（実機で「（ダイチとア」で
+// 終了）。最後の行の不完全な末尾を切り捨て、断片しか残らなければ行ごと落とす。
+if (segments.isNotEmpty()) {
+val last = segments.last()
+val trimmed = trimIncompleteTail(last.text)
+if (trimmed.length < 10) {
+segments.removeAt(segments.lastIndex)
+} else if (trimmed != last.text) {
+segments[segments.lastIndex] = Segment(last.speaker, trimmed)
+}
+}
 // 実機では2〜3行・質問なしの短い掛け合いが返り、旧条件（4行以上・80文字以上・
 // 質問→回答必須）で弾かれてテンプレート紹介に落ちていた。内容のある掛け合いなら
 // 短くても台本として使う方がよいので、両話者がいて合計40文字以上あれば受け付ける。
@@ -428,6 +519,138 @@ val totalChars = segments.sumOf { it.text.length}
 val hasBothSpeakers = segments.any { it.speaker == ScriptBuilder.HOST_M } &&
 segments.any { it.speaker == ScriptBuilder.HOST_F }
 return if (segments.size >= 2 && totalChars >= 40 && hasBothSpeakers) segments else null
+}
+
+
+/**
+ * 括弧書きを整理する。ト書き（（笑顔で）（うなずきながら）等）だけ除去し、
+ * 台詞の続きや補足など内容を含む括弧書きは、括弧だけ外して台詞として残す。
+ * 一律に除去すると意味が欠けて歯抜けになるため（実機指摘）。
+ * 読み上げ側（RadioEngine）でも同じ判定を使う。
+ */
+private fun stripStageDirections(text: String): String = RadioParentheses.clean(text)
+
+/**
+ * 閉じ括弧のないまま終わる末尾を整理する。
+ * 短い断片（生成が途中で切れたト書き「（ダイチとア」等）は切り捨てるが、
+ * 台詞の内容らしい長い末尾は括弧だけ外して残す（歯抜け防止）。
+ * 文の途中で切れている場合は trimIncompleteTail が句点までで止める。
+ */
+private fun cutUnclosedParenthesis(text: String): String {
+val open = maxOf(text.lastIndexOf('（'), text.lastIndexOf('('))
+if (open < 0) return text
+val closeAfter = text.indexOfAny(charArrayOf('）', ')'), open)
+if (closeAfter >= 0) return text
+val tail = text.substring(open + 1).trim()
+// 短くても述語・数字を含む末尾は台詞の内容なので残す。
+// ト書きらしいものと、話者名だけの切れた断片（「ダイチとア」等）だけ落とす。
+val looksLikeFragment = RadioParentheses.isStageDirection(tail) ||
+(tail.length < 12 && ("ダイチ" in tail || "アカリ" in tail) &&
+!tail.endsWith("です") && !tail.endsWith("ます"))
+return if (looksLikeFragment) {
+text.substring(0, open).trimEnd()
+} else {
+text.substring(0, open) + tail
+}
+}
+
+/**
+ * 文の途中で切れた末尾を切り捨てる。末尾が句点・疑問符等で終わっていなければ、
+ * 最後の文の終わりまでで止める。文の終わりが無く短い断片なら空を返す
+ * （呼び出し側で行ごと落とす）。句読点なしでも長い場合は完結した文とみなして残す。
+ */
+private fun trimIncompleteTail(text: String): String {
+var t = cutUnclosedParenthesis(text).trim()
+if (t.isNotEmpty() && t.last() !in "。！？…」』") {
+val cut = t.lastIndexOfAny(charArrayOf('。', '！', '？'))
+t = when {
+cut >= 10 -> t.substring(0, cut + 1)
+t.length < 25 -> ""
+else -> t
+}
+}
+return t.trim()
+}
+
+/**
+ * 台詞に混ざった外国語断片を除去・言い換える。
+ * 実機で「加入するんですever」「eerie な事件」「news1 として」に加え、
+ * 「復讐の炎 by 過去の痛み」「柄 on は」「アニメで it go?」のような
+ * 1〜2文字の英単語（前置詞・代名詞など）の混入も見られた。
+ * さらに「影響ancialのでしょう」のように日本語へ直接くっついた英字断片、
+ * 「Indeed,'」「Specifically,"",,'. It'.」のような大文字始まりの接続詞と
+ * 記号だけの断片も残っていた。
+ *
+ * 注意: Androidの正規表現（ICU）では日本語の文字も単語文字扱いのため、
+ * \b は日本語にくっついた英字断片の境界に一致しない。境界判定は
+ * ASCII英数字の否定先読み・後読みで行う。
+ * 固有名詞・型番・略称（大文字始まり、英数字混じり、許可リスト）は壊さない。
+ * 連続した英単語もまとめて除去する。
+ */
+private fun cleanForeignFragments(text: String): String {
+var s = text
+// よくある混入は意味のある日本語へ言い換える
+s = s.replace(Regex("(?i)(?<![A-Za-z0-9])news\\d*(?![A-Za-z0-9])"), "ニュース")
+s = s.replace(Regex("(?i)(?<![A-Za-z0-9])eerie(?![A-Za-z0-9])"), "不気味な")
+s = s.replace("不気味なな", "不気味な")
+// アクセント付きラテン文字を含む断片（rù など）は除去する
+s = s.replace(Regex("[A-Za-z]*[\\u00C0-\\u024F][A-Za-z\\u00C0-\\u024F]*"), "")
+// 大文字始まりでも、文頭の接続詞・代名詞的な英単語は外国語断片として除去する。
+// Apple、GIGAZINE、Power Control のような固有名詞はこの一覧に無いので残る。
+val connectives = listOf(
+"indeed", "specifically", "however", "moreover", "furthermore",
+"actually", "basically", "finally", "meanwhile", "overall",
+"first", "second", "third", "then", "now", "well",
+"but", "and", "or", "so", "it", "this", "that",
+"there", "here", "yes", "really", "very", "just", "also"
+).joinToString("|")
+s = s.replace(
+Regex("(?i)(?<![A-Za-z0-9])(?:$connectives)(?![A-Za-z0-9])"),
+""
+)
+// 小文字だけの英単語は、1〜2文字のもの（by、on、it、go 等）も含めて
+// 外国語断片として除去する。日本語に直接くっついた断片（影響ancialの）も対象。
+// 単位・略称など正当なものは許可リストで残す。
+// 大文字始まりの固有名詞（Apple の pple 部分など）や英数字混じりの型番は、
+// 直前がASCII英数字であるため後読みで除外され、壊れない。
+val allow = setOf(
+"km", "kg", "cm", "mm", "mb", "gb", "tb",
+"tv", "pc", "ai", "ev", "os", "id", "url",
+"app", "web", "net", "com", "jp",
+"usb", "hdmi", "wifi", "wi", "fi", "gps", "sns", "qr",
+"led", "cpu", "gpu", "ram", "rom", "sim", "esim", "ok",
+"hz", "khz", "mhz", "ghz", "kw", "mw"
+)
+// 連続する英単語（it go 等）は空白ごとまとめて除去する。
+// ただし許可リストの語が混ざる場合は1語ずつ判定する。
+s = Regex("(?<![A-Za-z0-9])[a-z]+(?:[ \\t　]+[a-z]+)+(?![A-Za-z0-9])").replace(s) { m ->
+val words = m.value.split(Regex("[ \\t　]+"))
+if (words.all { it !in allow }) "" else words.joinToString(" ") { if (it in allow) it else "" }
+}
+s = Regex("(?<![A-Za-z0-9])[a-z]+(?![A-Za-z0-9])").replace(s) { m ->
+if (m.value in allow) m.value else ""
+}
+// 記号だけの断片を除去する（Indeed,' や Specifically,"",,'. It'. の残りなど）。
+// 日本語の台詞にASCIIの引用符は不要。数字の間の小数点・カンマ・コロン
+// （0.25、1,000、12:30）は残す。
+s = s.replace(Regex("[\"'‘’“”`]+"), "")
+s = s.replace(Regex("(?<!\\d)[,.](?!\\d)"), "")
+s = s.replace(Regex("(?<![0-9])[:;](?![0-9])"), "")
+// 除去で空になった括弧・鉤括弧を消す
+s = s.replace(Regex("[（(【\\[「『]\\s*[）)】\\]」』]"), "")
+// 除去で生じた余分な空白を整える。
+// 日本語の文字同士の間の空白は不要なので詰め、句読点前の空白も消す。
+s = s.replace(Regex("[ \\t　]+"), " ")
+s = s.replace(Regex("(?<=[\\u3040-\\u30FF\\u4E00-\\u9FFF]) (?=[\\u3040-\\u30FF\\u4E00-\\u9FFF])"), "")
+s = s.replace(Regex(" +([、。！？!?])"), "$1")
+// 除去で浮いた句読点（文頭の読点・句点、重なった句読点）を整える
+s = s.replace(Regex("^[、。！？!?・…]+"), "")
+s = s.replace(Regex("([、。！？!?])\\1+"), "$1")
+s = s.replace(Regex("、。"), "。")
+s = s.replace(Regex("([。！？])、"), "$1")
+// 空白を詰めたことで生じる「不気味なな」（eerie な の言い換え）も整える
+s = s.replace("不気味なな", "不気味な")
+return s.trim().trim('、', '・', ' ', '　')
 }
 
 /** 句読点と空白を除いて正規化する（重複判定用）。 */
@@ -469,7 +692,16 @@ prev = cur
 return best
 }
 
+/**
+* エンジンを閉じる。生成中は engineLock を生成スレッドが保持しているため、
+* ここで同期的に待つと呼び出し側（メインスレッド）が生成完了まで固まる。
+* そのため実際のクローズは別スレッドで行い、呼び出し側は待たない。
+* 進行中の生成は次の段階へ進まず、終わり次第エンジンが閉じられる。
+*/
 fun close() {
+closed = true
+cancelGeneration()
+Thread({
 synchronized(engineLock) {
 try {
 engine?.close()
@@ -479,5 +711,7 @@ engine?.close()
 engine = null
 backendName = null
 }
+llmExecutor.shutdown()
+}, "radio-llm-close").apply { isDaemon = true }.start()
 }
 }

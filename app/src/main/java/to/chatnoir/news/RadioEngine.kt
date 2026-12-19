@@ -11,10 +11,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 /**
@@ -36,7 +39,26 @@ class RadioEngine(
     private var voiceFemale: Voice? = null
 
     private var scope: CoroutineScope? = null
+    @Volatile
     private var mediaPlayer: MediaPlayer? = null
+
+    /**
+     * 番組セッション番号。begin()/stop() のたびに進める。
+     * ブロッキングな音声合成（edge-tts等）はキャンセルで即座には止まらないため、
+     * 合成・再生ループはセッションが変わっていたら次のセグメントへ進まず終了する。
+     * 停止後も合成が続いて端末を圧迫したり、再開した番組の状態を
+     * 古いループが上書きしたりするのを防ぐ。
+     */
+    private val sessionId = AtomicInteger(0)
+
+    /**
+     * MediaPlayer/TTS の停止・解放専用スレッド。
+     * stop()/release() はネイティブ側で待つことがあるため、
+     * メインスレッド（停止ボタンの処理）では実行しない。
+     */
+    private val controlExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "radio-engine-control").apply { isDaemon = true }
+    }
 
     // 逐次追加される台本キュー
     private val queueLock = Any()
@@ -53,12 +75,13 @@ class RadioEngine(
     private val pendingUtterances = mutableMapOf<String, (Boolean) -> Unit>()
 
     /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。
-     *  ト書き（（笑顔で）等）の括弧書きは読み上げない。 */
+     *  ト書き（（笑顔で）等）だけ読み上げず、台詞の続きや補足など内容を含む
+     *  括弧書きは括弧だけ外して読み上げる（一律除去すると歯抜けになるため）。 */
     private fun speechText(text: String): String {
-        var s = text.replace("CHATNOIRニュース", "ニュース")
-        val paren = Regex("[（(][^（）()]*[）)]")
-        while (paren.containsMatchIn(s)) s = paren.replace(s, "")
-        return s.replace(Regex("\\s+"), " ").trim()
+        val s = text.replace("CHATNOIRニュース", "ニュース")
+        // 裏台本（文字数表記や演出・指示文）が残っていたら読み上げでも落とす
+        return RadioMetaText.clean(RadioParentheses.clean(s))
+            .replace(Regex("\\s+"), " ").trim()
     }
 
     fun initTts(onReady: (Boolean) -> Unit) {
@@ -130,6 +153,7 @@ class RadioEngine(
         readyCount.value = 0
         productionFinished.value = false
 
+        val session = sessionId.incrementAndGet()
         val job = SupervisorJob()
         val newScope = CoroutineScope(job + Dispatchers.Default)
         scope = newScope
@@ -139,9 +163,10 @@ class RadioEngine(
         newScope.launch {
             var index = 0
             var edgeOkReported = false
-            while (true) {
+            while (isActive && sessionId.get() == session) {
                 while (available.value <= index && !productionFinished.value) {
                     delay(100)
+                    if (sessionId.get() != session) return@launch
                 }
                 if (index >= available.value) break
                 val seg = segmentAt(index) ?: break
@@ -149,8 +174,14 @@ class RadioEngine(
                 if (!(file.exists() && file.length() > 1024)) {
                     val who = if (seg.speaker == ScriptBuilder.HOST_F) "アカリ" else "ダイチ"
                     val edgeOk = edge != null &&
-                        edge.synthesize(speechText(seg.text), seg.speaker, file) &&
+                        edge.synthesize(speechText(seg.text), seg.speaker, file) {
+                            sessionId.get() != session
+                        } &&
                         file.exists() && file.length() > 1024
+                    // 合成（ブロッキング）の間に停止されていたら、ここで終わる。
+                    // 次のセグメントの合成を続けたり、再開した番組の
+                    // readyCount を上書きしたりしない。
+                    if (!isActive || sessionId.get() != session) return@launch
                     if (edge != null) {
                         if (edgeOk) {
                             if (!edgeOkReported) {
@@ -165,6 +196,7 @@ class RadioEngine(
                         synthesize(engine, seg, file, "seg$index")
                     }
                 }
+                if (!isActive || sessionId.get() != session) return@launch
                 readyCount.value = index + 1
                 index++
             }
@@ -173,9 +205,10 @@ class RadioEngine(
         // 再生ループ: 合成できたセグメントから順に再生する
         newScope.launch {
             var index = 0
-            while (true) {
+            while (isActive && sessionId.get() == session) {
                 while (readyCount.value <= index && !(productionFinished.value && index >= available.value)) {
                     delay(100)
+                    if (sessionId.get() != session) return@launch
                 }
                 if (index >= available.value) break
                 val seg = segmentAt(index) ?: break
@@ -185,11 +218,14 @@ class RadioEngine(
                     continue
                 }
                 onPlaySegment(index, seg, available.value)
-                playFile(file)
+                playFile(file, session)
                 index++
             }
-            isPlaying = false
-            onStatus("再生が終わりました")
+            // 停止・再開済みの古いループは、新しい番組の状態を上書きしない
+            if (sessionId.get() == session) {
+                isPlaying = false
+                onStatus("再生が終わりました")
+            }
         }
     }
 
@@ -258,10 +294,19 @@ class RadioEngine(
         }
     }
 
-    private suspend fun playFile(file: File) {
+    /** プレイヤーの停止・解放を専用スレッドで行う（メインスレッドを待たせない）。 */
+    private fun releasePlayerAsync(player: MediaPlayer) {
+        if (mediaPlayer === player) mediaPlayer = null
+        controlExecutor.execute {
+            try { player.stop() } catch (_: Exception) {}
+            try { player.release() } catch (_: Exception) {}
+        }
+    }
+
+    private suspend fun playFile(file: File, session: Int) {
         suspendCancellableCoroutine { cont ->
             val player = MediaPlayer()
-            mediaPlayer = player
+            if (sessionId.get() == session) mediaPlayer = player
             try {
                 player.setDataSource(file.absolutePath)
                 player.setOnCompletionListener {
@@ -276,19 +321,20 @@ class RadioEngine(
                     true
                 }
                 player.prepare()
-                player.start()
+                // prepare 中に停止されていたら再生を始めない
+                if (!cont.isActive || sessionId.get() != session) {
+                    releasePlayerAsync(player)
+                } else {
+                    player.start()
+                }
             } catch (e: Exception) {
-                try { player.release() } catch (_: Exception) {}
-                if (mediaPlayer === player) mediaPlayer = null
+                releasePlayerAsync(player)
                 if (cont.isActive) cont.resume(Unit)
             }
             cont.invokeOnCancellation {
-                try {
-                    player.stop()
-                } catch (_: Exception) {
-                }
-                try { player.release() } catch (_: Exception) {}
-                if (mediaPlayer === player) mediaPlayer = null
+                // キャンセル処理は停止ボタンのメインスレッドで走るため、
+                // ネイティブ側で待つ可能性のある stop()/release() は別スレッドへ回す
+                releasePlayerAsync(player)
             }
         }
     }
@@ -299,25 +345,46 @@ class RadioEngine(
         onStatus("停止しました")
     }
 
+    /**
+     * 合成・再生ループを止める。メインスレッドから呼ばれるため、
+     * ネイティブ側で待つ可能性のある処理（MediaPlayer/TTS の停止・解放）は
+     * 専用スレッドへ回し、ここでは待たない。
+     */
     private fun stopInternal() {
+        // セッションを進め、ブロッキング処理中の古いループが
+        // 次のセグメントへ進まないようにする
+        val afterStop = sessionId.incrementAndGet()
         scope?.cancel()
         scope = null
-        tts?.stop()
-        mediaPlayer?.let {
-            try { it.stop() } catch (_: Exception) {}
-            try { it.release() } catch (_: Exception) {}
-        }
+        // 進行中の edge-tts 合成接続を切る（最大45秒の待ちを残さない）
+        edgeTts?.cancelCurrent()
+        val player = mediaPlayer
         mediaPlayer = null
+        val ttsToStop = tts
         synchronized(pendingUtterances) { pendingUtterances.clear() }
+        controlExecutor.execute {
+            if (player != null) {
+                try { player.stop() } catch (_: Exception) {}
+                try { player.release() } catch (_: Exception) {}
+            }
+            // 既に次の番組が始まっていたら、その合成を止めてしまわないよう触らない
+            if (sessionId.get() == afterStop) {
+                try { ttsToStop?.stop() } catch (_: Exception) {}
+            }
+        }
     }
 
     fun shutdown() {
         stopInternal()
         isPlaying = false
-        tts?.shutdown()
+        val ttsToShutdown = tts
         tts = null
         ttsReady = false
         edgeTts?.release()
         edgeTts = null
+        // TTS の shutdown もメインスレッドでは待たない
+        controlExecutor.execute {
+            try { ttsToShutdown?.shutdown() } catch (_: Exception) {}
+        }
     }
 }

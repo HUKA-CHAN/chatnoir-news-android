@@ -45,13 +45,32 @@ class EdgeTts {
         .dns(NetClient.allowedHostDns)
         .build()
 
-    /** 1セグメント分の音声を MP3 ファイルに合成する。成功したら true。 */
-    fun synthesize(text: String, speaker: Int, outFile: File): Boolean {
+    /** 進行中の合成接続。停止時に切断して、最大45秒の待ちを残さないため。 */
+    @Volatile
+    private var currentWebSocket: WebSocket? = null
+
+    /** 進行中の合成をキャンセルする（停止時に呼ぶ）。待たずにすぐ返る。 */
+    fun cancelCurrent() {
+        try { currentWebSocket?.cancel() } catch (_: Exception) {}
+    }
+
+    /**
+     * 1セグメント分の音声を MP3 ファイルに合成する。成功したら true。
+     * [isCancelled] が true になったら再試行せずに打ち切る。
+     */
+    fun synthesize(
+        text: String,
+        speaker: Int,
+        outFile: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         val voice = if (speaker == ScriptBuilder.HOST_F) VOICE_FEMALE else VOICE_MALE
         var retried403 = false
         var retriedDns = false
         while (true) {
-            val result = synthesizeOnce(text, voice)
+            if (isCancelled()) return false
+            val result = synthesizeOnce(text, voice, isCancelled)
+            if (isCancelled()) return false
             if (result.audio != null && result.audio.isNotEmpty()) {
                 try {
                     outFile.writeBytes(result.audio)
@@ -92,7 +111,11 @@ class EdgeTts {
         val error: String?
     )
 
-    private fun synthesizeOnce(text: String, voice: String): AttemptResult {
+    private fun synthesizeOnce(
+        text: String,
+        voice: String,
+        isCancelled: () -> Boolean = { false }
+    ): AttemptResult {
         val connId = UUID.randomUUID().toString().replace("-", "")
         val gec = EdgeGec.generate(System.currentTimeMillis() / 1000.0)
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
@@ -170,11 +193,17 @@ class EdgeTts {
             }
         }
 
-        client.newWebSocket(request, listener)
+        val webSocket = client.newWebSocket(request, listener)
+        currentWebSocket = webSocket
+        // 接続直前に停止されていた場合は、ここで切って待ちを残さない
+        if (isCancelled()) webSocket.cancel()
         val finished = try {
             done.await(45, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             false
+        } finally {
+            if (currentWebSocket === webSocket) currentWebSocket = null
         }
         if (!finished) {
             return AttemptResult(null, null, null, "音声合成がタイムアウトしました")
