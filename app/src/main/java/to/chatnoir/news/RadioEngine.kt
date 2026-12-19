@@ -52,9 +52,14 @@ class RadioEngine(
 
     private val pendingUtterances = mutableMapOf<String, (Boolean) -> Unit>()
 
-    /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。 */
-    private fun speechText(text: String): String =
-        text.replace("CHATNOIRニュース", "ニュース")
+    /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。
+     *  ト書き（（笑顔で）等）の括弧書きは読み上げない。 */
+    private fun speechText(text: String): String {
+        var s = text.replace("CHATNOIRニュース", "ニュース")
+        val paren = Regex("[（(][^（）()]*[）)]")
+        while (paren.containsMatchIn(s)) s = paren.replace(s, "")
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
 
     fun initTts(onReady: (Boolean) -> Unit) {
         tts = TextToSpeech(appContext) { status ->
