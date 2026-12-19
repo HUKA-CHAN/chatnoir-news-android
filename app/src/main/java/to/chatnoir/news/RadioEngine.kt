@@ -42,6 +42,52 @@ class RadioEngine(
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
 
+    /** トーク中のBGM（交通情報コーナー風ループ）。発話中は音量を下げる。 */
+    @Volatile
+    private var bgmPlayer: MediaPlayer? = null
+    @Volatile
+    var bgmEnabled: Boolean = true
+
+    fun applyBgmEnabled(enabled: Boolean) {
+        bgmEnabled = enabled
+        if (!enabled) stopBgm() else if (isPlaying) startBgm()
+    }
+
+    private fun startBgm() {
+        if (!bgmEnabled || bgmPlayer != null) return
+        // 初回はBGM合成が入るため専用スレッドで用意する
+        controlExecutor.execute {
+            val file = RadioBgm.loopFile(appContext) ?: return@execute
+            if (!bgmEnabled || !isPlaying || bgmPlayer != null) return@execute
+            try {
+                bgmPlayer = MediaPlayer().apply {
+                    setDataSource(file.absolutePath)
+                    isLooping = true
+                    setVolume(BGM_VOLUME_BETWEEN, BGM_VOLUME_BETWEEN)
+                    prepare()
+                    start()
+                }
+            } catch (_: Exception) {
+                bgmPlayer = null
+            }
+        }
+    }
+
+    private fun stopBgm() {
+        val player = bgmPlayer
+        bgmPlayer = null
+        if (player != null) {
+            controlExecutor.execute {
+                try { player.stop() } catch (_: Exception) {}
+                try { player.release() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun setBgmVolume(volume: Float) {
+        try { bgmPlayer?.setVolume(volume, volume) } catch (_: Exception) {}
+    }
+
     /**
      * 番組セッション番号。begin()/stop() のたびに進める。
      * ブロッキングな音声合成（edge-tts等）はキャンセルで即座には止まらないため、
@@ -73,6 +119,12 @@ class RadioEngine(
         private set
 
     private val pendingUtterances = mutableMapOf<String, (Boolean) -> Unit>()
+
+    companion object {
+        /** 発話中のBGM音量（ダッキング）と、セグメント間の音量。 */
+        private const val BGM_VOLUME_TALK = 0.06f
+        private const val BGM_VOLUME_BETWEEN = 0.16f
+    }
 
     /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。
      *  ト書き（（笑顔で）等）だけ読み上げず、台詞の続きや補足など内容を含む
@@ -158,6 +210,7 @@ class RadioEngine(
         val newScope = CoroutineScope(job + Dispatchers.Default)
         scope = newScope
         isPlaying = true
+        startBgm()
 
         // 合成ループ: キューに届いたセグメントから順に音声ファイルを作る
         newScope.launch {
@@ -224,6 +277,7 @@ class RadioEngine(
             // 停止・再開済みの古いループは、新しい番組の状態を上書きしない
             if (sessionId.get() == session) {
                 isPlaying = false
+                stopBgm()
                 onStatus("再生が終わりました")
             }
         }
@@ -310,6 +364,7 @@ class RadioEngine(
             try {
                 player.setDataSource(file.absolutePath)
                 player.setOnCompletionListener {
+                    setBgmVolume(BGM_VOLUME_BETWEEN)
                     it.release()
                     if (mediaPlayer === it) mediaPlayer = null
                     if (cont.isActive) cont.resume(Unit)
@@ -325,6 +380,7 @@ class RadioEngine(
                 if (!cont.isActive || sessionId.get() != session) {
                     releasePlayerAsync(player)
                 } else {
+                    setBgmVolume(BGM_VOLUME_TALK)
                     player.start()
                 }
             } catch (e: Exception) {
@@ -354,6 +410,7 @@ class RadioEngine(
         // セッションを進め、ブロッキング処理中の古いループが
         // 次のセグメントへ進まないようにする
         val afterStop = sessionId.incrementAndGet()
+        stopBgm()
         scope?.cancel()
         scope = null
         // 進行中の edge-tts 合成接続を切る（最大45秒の待ちを残さない）

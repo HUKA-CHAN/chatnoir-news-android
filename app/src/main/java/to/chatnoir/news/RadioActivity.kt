@@ -38,6 +38,7 @@ class RadioActivity : AppCompatActivity() {
     private lateinit var logScroll: ScrollView
     private lateinit var toggleButton: Button
     private lateinit var voiceSwitch: Switch
+    private lateinit var bgmSwitch: Switch
 
     private var engine: RadioEngine? = null
     private var llm: LlmSummarizer? = null
@@ -60,12 +61,18 @@ class RadioActivity : AppCompatActivity() {
 
         private const val PREFS_NAME = "radio_prefs"
         private const val KEY_USE_NEURAL_VOICE = "use_neural_voice"
+        private const val KEY_USE_BGM = "use_bgm"
     }
 
     /** AI音声を使うかどうか（オフなら軽い端末TTS）。初期値はオン。 */
     private fun useNeuralVoice(): Boolean =
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_USE_NEURAL_VOICE, true)
+
+    /** トーク中にBGMを流すかどうか。初期値はオン。 */
+    private fun useBgm(): Boolean =
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_USE_BGM, true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +89,14 @@ class RadioActivity : AppCompatActivity() {
                 .putBoolean(KEY_USE_NEURAL_VOICE, checked)
                 .apply()
             if (programRunning) appendLog("音声の設定は次回の再生から反映されます")
+        }
+        bgmSwitch.isChecked = useBgm()
+        bgmSwitch.setOnCheckedChangeListener { _, checked ->
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_USE_BGM, checked)
+                .apply()
+            engine?.applyBgmEnabled(checked)
         }
 
         llm = LlmSummarizer(this)
@@ -109,6 +124,7 @@ class RadioActivity : AppCompatActivity() {
             onLog = { msg -> runOnUiThread { appendLog(msg) } }
         )
         engine = radio
+        radio.applyBgmEnabled(useBgm())
         radio.initTts { ok ->
             runOnUiThread {
                 if (!ok) appendLog("端末TTSは使えません（AI音声を試します）")
@@ -189,6 +205,16 @@ class RadioActivity : AppCompatActivity() {
             ).apply { setMargins(dp(16), 0, 0, 0) }
         }
         controls.addView(voiceSwitch)
+        bgmSwitch = Switch(this).apply {
+            text = "BGM"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.regular(this@RadioActivity)
+            Ui.styleControl(this)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(16), 0, 0, 0) }
+        }
+        controls.addView(bgmSwitch)
         root.addView(controls)
 
         logText = TextView(this).apply {
