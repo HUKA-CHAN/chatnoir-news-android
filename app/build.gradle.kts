@@ -6,6 +6,13 @@ plugins {
 android {
     namespace = "to.chatnoir.news"
     compileSdk = 34
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/cpp/Android.mk")
+        }
+    }
 
     defaultConfig {
         applicationId = "to.chatnoir.news"
@@ -35,6 +42,12 @@ android {
         }
         release {
             isMinifyEnabled = false
+        }
+    }
+    packaging {
+        jniLibs {
+            // ネイティブライブラリを圧縮してAPKサイズを抑える
+            useLegacyPackaging = false
         }
     }
     compileOptions {

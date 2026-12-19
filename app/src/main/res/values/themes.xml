@@ -4,5 +4,7 @@
         <item name="colorPrimary">#1A237E</item>
         <item name="colorPrimaryDark">#0D1442</item>
         <item name="colorAccent">#FF6D00</item>
+        <!-- recreate時のウィンドウ背景を画面背景と揃えてフラッシュを防ぐ -->
+        <item name="android:windowBackground">#F5F5F5</item>
     </style>
 </resources>

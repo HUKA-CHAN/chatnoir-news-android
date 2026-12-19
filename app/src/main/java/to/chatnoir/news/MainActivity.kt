@@ -101,14 +101,18 @@ class MainActivity : AppCompatActivity() {
         savedLinks = SavedArticles.savedLinks(this)
         readLinks = SavedArticles.readLinks(this)
         adapter.notifyDataSetChanged()
-        // フォント設定や文字サイズが変わっていたら画面を作り直して反映する
+        // フォント設定や文字サイズが変わっていたら、その場で反映する
+        // （recreate() は画面がフラッシュするため使わない）
         val fontChoice = Prefs.fontChoice(this)
         val textScale = Prefs.textScale(this)
         if (appliedFontChoice != null &&
             (fontChoice != appliedFontChoice || textScale != appliedTextScale)
         ) {
-            recreate()
-            return
+            val ratio = textScale / (appliedTextScale ?: textScale)
+            applyFontAndScaleToTree(window.decorView, ratio)
+            appliedFontChoice = fontChoice
+            appliedTextScale = textScale
+            adapter.notifyDataSetChanged()
         }
         // 設定画面でチャンネル構成が変わっている可能性があるのでタブを作り直す
         val visible = Channels.visible(this)
@@ -118,6 +122,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** 画面内の全TextViewへ現在のフォントと文字サイズ倍率を反映する（太字は維持）。 */
+    private fun applyFontAndScaleToTree(view: View, ratio: Float) {
+        if (view is TextView) {
+            val wasBold = view.typeface?.isBold == true
+            view.typeface = if (wasBold) AppFont.bold(this) else AppFont.regular(this)
+            if (ratio != 1f) {
+                view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, view.textSize * ratio)
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) applyFontAndScaleToTree(view.getChildAt(i), ratio)
+        }
+    }
 
     private fun headerButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label

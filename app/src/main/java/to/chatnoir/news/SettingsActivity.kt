@@ -24,6 +24,27 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    /** 画面内の全TextViewへ現在のフォント設定を反映する（太字は維持）。 */
+    private fun applyFontToTree(view: View) {
+        if (view is TextView) {
+            val wasBold = view.typeface?.isBold == true
+            view.typeface = if (wasBold) AppFont.bold(this) else AppFont.regular(this)
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) applyFontToTree(view.getChildAt(i))
+        }
+    }
+
+    /** 画面内の全TextViewの文字サイズへ倍率を掛ける。 */
+    private fun applyTextScaleToTree(view: View, ratio: Float) {
+        if (view is TextView) {
+            view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, view.textSize * ratio)
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) applyTextScaleToTree(view.getChildAt(i), ratio)
+        }
+    }
+
     private fun buildLayout(): View {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -111,7 +132,8 @@ class SettingsActivity : AppCompatActivity() {
                 ?: return@setOnCheckedChangeListener
             if (choice != Prefs.fontChoice(this)) {
                 Prefs.setFontChoice(this, choice)
-                recreate() // 設定画面自体の文字にもすぐ反映する
+                // recreate() は画面がフラッシュするため、その場で全TextViewへ反映する
+                applyFontToTree(window.decorView)
             }
         }
         column.addView(fontGroup)
@@ -148,9 +170,11 @@ class SettingsActivity : AppCompatActivity() {
         textSizeGroup.setOnCheckedChangeListener { _, checkedId ->
             val choice = Prefs.TextSizeChoice.values().getOrNull(checkedId - 1)
                 ?: return@setOnCheckedChangeListener
-            if (choice != Prefs.textSizeChoice(this)) {
+            val old = Prefs.textSizeChoice(this)
+            if (choice != old) {
                 Prefs.setTextSizeChoice(this, choice)
-                recreate() // 設定画面自体の文字にもすぐ反映する
+                // recreate() は画面がフラッシュするため、その場で倍率分だけ拡大縮小する
+                applyTextScaleToTree(window.decorView, choice.scale / old.scale)
             }
         }
         column.addView(textSizeGroup)

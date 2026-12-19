@@ -42,9 +42,8 @@ class RadioEngine(
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
 
-    /** トーク中のBGM（交通情報コーナー風ループ）。発話中は音量を下げる。 */
-    @Volatile
-    private var bgmPlayer: MediaPlayer? = null
+    /** トーク中のBGM（CureSynth移植コアで演奏）。発話中は音量を下げる。 */
+    private val bgm = RadioBgm()
     @Volatile
     var bgmEnabled: Boolean = true
 
@@ -54,38 +53,17 @@ class RadioEngine(
     }
 
     private fun startBgm() {
-        if (!bgmEnabled || bgmPlayer != null) return
-        // 初回はBGM合成が入るため専用スレッドで用意する
-        controlExecutor.execute {
-            val file = RadioBgm.loopFile(appContext) ?: return@execute
-            if (!bgmEnabled || !isPlaying || bgmPlayer != null) return@execute
-            try {
-                bgmPlayer = MediaPlayer().apply {
-                    setDataSource(file.absolutePath)
-                    isLooping = true
-                    setVolume(BGM_VOLUME_BETWEEN, BGM_VOLUME_BETWEEN)
-                    prepare()
-                    start()
-                }
-            } catch (_: Exception) {
-                bgmPlayer = null
-            }
-        }
+        if (!bgmEnabled) return
+        bgm.volume = BGM_VOLUME_BETWEEN
+        bgm.start()
     }
 
     private fun stopBgm() {
-        val player = bgmPlayer
-        bgmPlayer = null
-        if (player != null) {
-            controlExecutor.execute {
-                try { player.stop() } catch (_: Exception) {}
-                try { player.release() } catch (_: Exception) {}
-            }
-        }
+        bgm.stop()
     }
 
     private fun setBgmVolume(volume: Float) {
-        try { bgmPlayer?.setVolume(volume, volume) } catch (_: Exception) {}
+        bgm.volume = volume
     }
 
     /**
@@ -122,8 +100,8 @@ class RadioEngine(
 
     companion object {
         /** 発話中のBGM音量（ダッキング）と、セグメント間の音量。 */
-        private const val BGM_VOLUME_TALK = 0.06f
-        private const val BGM_VOLUME_BETWEEN = 0.16f
+        private const val BGM_VOLUME_TALK = 0.35f
+        private const val BGM_VOLUME_BETWEEN = 0.7f
     }
 
     /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。
