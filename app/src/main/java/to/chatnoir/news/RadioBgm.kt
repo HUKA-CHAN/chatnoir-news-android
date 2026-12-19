@@ -5,8 +5,10 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 
 /**
- * トーク中BGM。交通情報コーナー風のオリジナル曲（132BPM・8小節ループ）を
+ * トーク中BGM。交通情報コーナー風のオリジナル曲（8小節ループ）を
  * CureSynth mini 移植コアでMIDI演奏する。
+ * ニュースカテゴリごとにテンポ・音色・コード進行・旋律パターンを変え、
+ * カテゴリが変わったら [setStyle] で曲調を切り替える。
  * 演奏・レンダリングは専用スレッドで行い、音量はダッキング用に外から変える。
  */
 class RadioBgm {
@@ -28,6 +30,14 @@ class RadioBgm {
         thread = Thread({ runLoop() }, "radio-bgm").apply { isDaemon = true; start() }
     }
 
+    /** カテゴリ名に応じた曲調へ切り替える（次のチャンク境界で反映）。 */
+    fun setStyle(channelName: String) {
+        pendingStyle = styleFor(channelName)
+    }
+
+    @Volatile
+    private var pendingStyle: Style? = null
+
     fun stop() {
         running = false
         val t = track
@@ -38,8 +48,30 @@ class RadioBgm {
 
     private data class Event(val atFrame: Long, val bytes: ByteArray)
 
-    private fun buildEvents(): Pair<List<Event>, Long> {
-        val beat = (60.0 / 132.0 * SAMPLE_RATE).toLong()
+    /** カテゴリ別の曲調。programs は [メロディ, アルペジオ, ベース, パッド] のGM番号。 */
+    private data class Style(
+        val bpm: Int,
+        val programs: IntArray,
+        val chords: List<Pair<Int, IntArray>>,
+        /** 小節ごとの旋律: コードトーンのインデックス列（0=ルート,1=3度,2=5度,3=ルート+1oct…） */
+        val melodyPattern: List<IntArray>,
+        val drums: Boolean = true
+    )
+
+    private fun styleFor(channelName: String): Style = when (channelName) {
+        "国内" -> Style(112, intArrayOf(12, 4, 33, 48), CHORDS_C, PATTERN_CALM) // マリンバ
+        "国際" -> Style(100, intArrayOf(73, 46, 32, 48), CHORDS_AM, PATTERN_CALM) // フルート＋ハープ
+        "経済" -> Style(96, intArrayOf(4, 26, 32, 89), CHORDS_F, PATTERN_CALM) // エレピ＋ジャズギター
+        "エンタメ" -> Style(140, intArrayOf(80, 4, 38, 48), CHORDS_C, PATTERN_POP) // シンセリード
+        "スポーツ" -> Style(152, intArrayOf(62, 30, 38, 48), CHORDS_G, PATTERN_POP) // ブラス
+        "テクノロジー" -> Style(124, intArrayOf(81, 98, 39, 90), CHORDS_AM, PATTERN_TECH) // ノコギリ波＋FX
+        "科学" -> Style(88, intArrayOf(10, 46, 32, 91), CHORDS_F, PATTERN_CALM, drums = false) // オルゴール
+        "千葉" -> Style(116, intArrayOf(24, 4, 33, 48), CHORDS_G, PATTERN_POP) // ナイロンギター
+        else -> Style(132, intArrayOf(0, 4, 33, 48), CHORDS_C, PATTERN_POP) // トップ等: ピアノ
+    }
+
+    private fun buildEvents(style: Style): Pair<List<Event>, Long> {
+        val beat = (60.0 / style.bpm * SAMPLE_RATE).toLong()
         val bar = beat * 4
         val loopFrames = bar * 8
         val events = mutableListOf<Event>()
@@ -47,49 +79,28 @@ class RadioBgm {
             events += Event(at, byteArrayOf((0x90 or ch).toByte(), n.toByte(), vel.toByte()))
             events += Event(at + lenFrames, byteArrayOf((0x80 or ch).toByte(), n.toByte(), 0))
         }
-        // プログラム: メロディ=ピアノ(0)、アルペジオ=エレピ(4)、ベース=エレキベース(33)、パッド=ストリングス(48)
-        events += Event(0, byteArrayOf(0xC0.toByte(), 0))
-        events += Event(0, byteArrayOf(0xC1.toByte(), 4))
-        events += Event(0, byteArrayOf(0xC2.toByte(), 33))
-        events += Event(0, byteArrayOf(0xC3.toByte(), 48))
+        for (ch in 0..3) events += Event(0, byteArrayOf((0xC0 or ch).toByte(), style.programs[ch].toByte()))
 
-        val chords = listOf(
-            36 to intArrayOf(60, 64, 67),
-            33 to intArrayOf(57, 60, 64),
-            29 to intArrayOf(53, 57, 60),
-            31 to intArrayOf(55, 59, 62)
-        )
         for (b in 0 until 8) {
-            val (bass, triad) = chords[b % 4]
+            val (bass, triad) = style.chords[b % 4]
             val bs = b * bar
             for (i in 0 until 4) {
                 note(bs + i * beat, 2, bass + 12, 100, beat * 9 / 10)
-                note(bs + i * beat, 9, 36, 110, beat / 2) // kick
-                note(bs + i * beat + beat / 2, 9, 42, 60, beat / 4) // hat
-                if (i == 1 || i == 3) note(bs + i * beat, 9, 38, 90, beat / 2) // snare
+                if (style.drums) {
+                    note(bs + i * beat, 9, 36, 110, beat / 2) // kick
+                    note(bs + i * beat + beat / 2, 9, 42, 60, beat / 4) // hat
+                    if (i == 1 || i == 3) note(bs + i * beat, 9, 38, 90, beat / 2) // snare
+                }
             }
             for (s in 0 until 16) {
                 note(bs + s * beat / 4, 1, triad[s % 3] + 12, 55, beat / 4)
             }
             for (n in triad) note(bs, 3, n, 45, bar)
-        }
-        // オリジナルメロディ（音, 小節内の開始拍, 長さ拍）
-        val melody = listOf(
-            Triple(72, 0, 1), Triple(76, 1, 1), Triple(79, 2, 2),
-            Triple(76, 0, 1), Triple(72, 1, 1), Triple(74, 2, 2),
-            Triple(72, 0, 1), Triple(69, 1, 1), Triple(72, 2, 2),
-            Triple(74, 0, 1), Triple(71, 1, 1), Triple(67, 2, 2),
-            Triple(72, 0, 1), Triple(76, 1, 1), Triple(79, 2, 1), Triple(81, 3, 1),
-            Triple(79, 0, 2), Triple(76, 2, 2),
-            Triple(77, 0, 1), Triple(76, 1, 1), Triple(74, 2, 2),
-            Triple(71, 0, 1), Triple(74, 1, 1), Triple(72, 2, 2)
-        )
-        val counts = intArrayOf(3, 3, 3, 3, 4, 2, 3, 3)
-        var idx = 0
-        for (b in 0 until 8) {
-            repeat(counts[b]) {
-                val (n, startBeat, lenBeat) = melody[idx++]
-                note(b * bar + startBeat * beat, 0, n, 105, lenBeat * beat * 95 / 100)
+            // 旋律: コードトーンをパターン順に、1拍ずつ
+            val pattern = style.melodyPattern[b % style.melodyPattern.size]
+            for ((i, idx) in pattern.withIndex()) {
+                val tone = triad[idx % 3] + 12 + (idx / 3) * 12
+                note(bs + i * beat, 0, tone, 105, beat * 95 / 100)
             }
         }
         return events.sortedBy { it.atFrame } to loopFrames
@@ -122,11 +133,24 @@ class RadioBgm {
             audioTrack.setVolume(volume)
             audioTrack.play()
 
-            val (events, loopFrames) = buildEvents()
+            var style = pendingStyle ?: styleFor("トップ")
+            pendingStyle = null
+            var (events, loopFrames) = buildEvents(style)
             val buffer = ShortArray(CHUNK_FRAMES * 2)
             var pos = 0L
             var eventIdx = 0
             while (running) {
+                val next = pendingStyle
+                if (next != null && next != style) {
+                    pendingStyle = null
+                    style = next
+                    for (ch in 0..15) CureSynth.controlChange(ch, 123, 0)
+                    val built = buildEvents(style)
+                    events = built.first
+                    loopFrames = built.second
+                    pos = 0
+                    eventIdx = 0
+                }
                 val chunkEnd = pos + CHUNK_FRAMES
                 while (eventIdx < events.size && events[eventIdx].atFrame < chunkEnd) {
                     CureSynth.nativeSendMidi(events[eventIdx].bytes)
@@ -152,5 +176,37 @@ class RadioBgm {
     companion object {
         private const val SAMPLE_RATE = 48000
         private const val CHUNK_FRAMES = 1024
+
+        // コード進行（ベース音 to トライアド）
+        private val CHORDS_C = listOf(
+            36 to intArrayOf(60, 64, 67), 33 to intArrayOf(57, 60, 64),
+            29 to intArrayOf(53, 57, 60), 31 to intArrayOf(55, 59, 62)
+        )
+        private val CHORDS_AM = listOf(
+            33 to intArrayOf(57, 60, 64), 29 to intArrayOf(53, 57, 60),
+            36 to intArrayOf(60, 64, 67), 31 to intArrayOf(55, 59, 62)
+        )
+        private val CHORDS_F = listOf(
+            29 to intArrayOf(53, 57, 60), 36 to intArrayOf(60, 64, 67),
+            33 to intArrayOf(57, 60, 64), 34 to intArrayOf(58, 62, 65)
+        )
+        private val CHORDS_G = listOf(
+            31 to intArrayOf(55, 59, 62), 36 to intArrayOf(60, 64, 67),
+            33 to intArrayOf(57, 60, 64), 38 to intArrayOf(62, 66, 69)
+        )
+
+        // 旋律パターン（小節ごとに4音、コードトーンのインデックス）
+        private val PATTERN_POP = listOf(
+            intArrayOf(3, 4, 5, 4), intArrayOf(4, 3, 4, 5),
+            intArrayOf(3, 2, 3, 4), intArrayOf(4, 2, 1, 3)
+        )
+        private val PATTERN_CALM = listOf(
+            intArrayOf(3, 2, 1, 2), intArrayOf(2, 3, 2, 1),
+            intArrayOf(1, 2, 3, 2), intArrayOf(2, 1, 2, 3)
+        )
+        private val PATTERN_TECH = listOf(
+            intArrayOf(3, 5, 4, 5), intArrayOf(5, 4, 3, 4),
+            intArrayOf(4, 5, 3, 5), intArrayOf(5, 3, 4, 3)
+        )
     }
 }

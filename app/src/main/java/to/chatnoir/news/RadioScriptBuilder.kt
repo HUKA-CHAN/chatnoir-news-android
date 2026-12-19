@@ -6,8 +6,11 @@ package to.chatnoir.news
  */
 data class RadioItem(val channelName: String, val news: NewsItem)
 
-/** 読み上げ1セグメント。speaker: 0=ダイチ（男性役）, 1=アカリ（女性役） */
-data class Segment(val speaker: Int, val text: String)
+/**
+ * 読み上げ1セグメント。speaker: 0=ダイチ（男性役）, 1=アカリ（女性役）。
+ * [bgmChannel] が入っているセグメントの再生開始時に、BGMをそのカテゴリ用へ切り替える。
+ */
+data class Segment(val speaker: Int, val text: String, val bgmChannel: String? = null)
 
 /**
  * 台本中の括弧書きの扱い（画面表示と読み上げで共通）。

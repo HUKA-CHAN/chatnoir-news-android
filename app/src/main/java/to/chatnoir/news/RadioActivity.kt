@@ -354,7 +354,7 @@ class RadioActivity : AppCompatActivity() {
                 if (session != programSession) return@launch
                 if (item.channelName != currentChannel) {
                     currentChannel = item.channelName
-                    radio.enqueue(listOf(ScriptBuilder.themeIntro(item.channelName)))
+                    radio.enqueue(listOf(ScriptBuilder.themeIntro(item.channelName).copy(bgmChannel = item.channelName)))
                 }
                 var segments: List<Segment>? = null
                 if (llmReady) {

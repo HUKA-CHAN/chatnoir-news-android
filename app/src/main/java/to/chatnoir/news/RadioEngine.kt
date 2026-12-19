@@ -249,6 +249,7 @@ class RadioEngine(
                     continue
                 }
                 onPlaySegment(index, seg, available.value)
+                seg.bgmChannel?.let { bgm.setStyle(it) }
                 playFile(file, session)
                 index++
             }
