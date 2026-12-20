@@ -100,8 +100,8 @@ class RadioEngine(
 
     companion object {
         /** 発話中のBGM音量（ダッキング）と、セグメント間の音量。 */
-        private const val BGM_VOLUME_TALK = 0.35f
-        private const val BGM_VOLUME_BETWEEN = 0.7f
+        private const val BGM_VOLUME_TALK = 0.22f
+        private const val BGM_VOLUME_BETWEEN = 0.5f
     }
 
     /** 読み上げ用テキスト。画面表示はそのまま、TTSに渡す文字列だけ置換する。
