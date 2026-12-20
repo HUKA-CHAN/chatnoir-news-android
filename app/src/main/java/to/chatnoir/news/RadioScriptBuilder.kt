@@ -114,6 +114,9 @@ object RadioMetaText {
             .replace(s) { m -> if (isInSource(m.value, sourceText)) m.value else "" }
         s = Regex("^\\s*[0-9０-９]+\\s*文字\\s*(?=$|[。？！!?])")
             .replace(s) { m -> if (isInSource(m.value, sourceText)) m.value else "" }
+        // 行番号の指示が台詞末尾に漏れることがある（実機で「…考えます。」2行目：」）
+        s = s.replace(Regex("[」』]?\\s*[0-9０-９]+\\s*行目\\s*[：:]"), "")
+        s = s.replace(Regex("(?<![0-9０-９])[0-9０-９]+\\s*行目(?=$|[。？！])"), "")
         // 演出・指示文らしい文を落とす
         s = dropMetaSentences(s)
         // 主語などの名詞が抜けて歯抜けになった文を落とす
@@ -194,7 +197,7 @@ object RadioMetaText {
         if (t.isEmpty()) return true
         // 台本の構成そのものに言及する文は台詞ではない
         val strongMeta = listOf(
-            "最後の行", "次の行", "前の行", "この行", "台本", "台詞",
+            "最後の行", "次の行", "前の行", "この行", "行目", "台本", "台詞",
             "文字数", "演出指示", "裏台本", "揃って黙", "揃って沈黙"
         )
         if (strongMeta.any { it in t }) return true
