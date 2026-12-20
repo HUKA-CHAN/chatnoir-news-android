@@ -468,7 +468,7 @@ val cleaned = flat.substring(bodyStart, bodyEnd)
 // 裏台本（「約50文字」のような文字数表記や演出・指示文）も落とす。
 // 記事本文にある文字数表記は内容として残すため sourceText を渡す。
 val cleanedJa = RadioMetaText.clean(
-cutUnclosedParenthesis(stripStageDirections(cleanForeignFragments(cleaned))),
+cutUnclosedParenthesis(stripStageDirections(cleanForeignFragments(cleaned, sourceText))),
 sourceText
 ).replace(Regex("[ \\t　]*\\n[ \\t　]*"), "").trim()
 // 例文や他記事から漏れた話題の混入対策: 記事本文に無い固有名詞を含む行は落とす
@@ -587,8 +587,23 @@ return t.trim()
  * 固有名詞・型番・略称（大文字始まり、英数字混じり、許可リスト）は壊さない。
  * 連続した英単語もまとめて除去する。
  */
-private fun cleanForeignFragments(text: String): String {
+private fun cleanForeignFragments(text: String, sourceText: String = ""): String {
 var s = text
+// 記事本文に無い大文字始まりの英単語の並び（Consent Form など）は
+// 外国語混入として除去する。記事にある固有名詞（Apple、GIGAZINE等）は残す。
+s = Regex("[A-Z][A-Za-z]+(?:[ \\t　]+[A-Z][A-Za-z]+)+").replace(s) { m ->
+if (m.value in sourceText) m.value else ""
+}
+s = Regex("(?<![A-Za-z0-9])[A-Z][a-z]{2,}(?![A-Za-z0-9])").replace(s) { m ->
+if (m.value in sourceText) m.value else ""
+}
+// ハングル・キリル文字など日本語以外の文字体系が混ざった文は丸ごと落とす。
+// そのまま残すと文字化けに見え、読み上げも飛ばされてしまう（実機で韓国語混入を確認）。
+val foreignScript = Regex("[\\u1100-\\u11FF\\u3130-\\u318F\\uAC00-\\uD7AF\\u0400-\\u04FF\\u0600-\\u06FF\\u0E00-\\u0E7F]")
+if (foreignScript.containsMatchIn(s)) {
+s = s.split(Regex("(?<=[。！？])")).filterNot { foreignScript.containsMatchIn(it) }.joinToString("")
+s = s.replace(foreignScript, "")
+}
 // よくある混入は意味のある日本語へ言い換える
 s = s.replace(Regex("(?i)(?<![A-Za-z0-9])news\\d*(?![A-Za-z0-9])"), "ニュース")
 s = s.replace(Regex("(?i)(?<![A-Za-z0-9])eerie(?![A-Za-z0-9])"), "不気味な")
@@ -616,7 +631,7 @@ Regex("(?i)(?<![A-Za-z0-9])(?:$connectives)(?![A-Za-z0-9])"),
 val allow = setOf(
 "km", "kg", "cm", "mm", "mb", "gb", "tb",
 "tv", "pc", "ai", "ev", "os", "id", "url",
-"app", "web", "net", "com", "jp",
+"app", "web",
 "usb", "hdmi", "wifi", "wi", "fi", "gps", "sns", "qr",
 "led", "cpu", "gpu", "ram", "rom", "sim", "esim", "ok",
 "hz", "khz", "mhz", "ghz", "kw", "mw"

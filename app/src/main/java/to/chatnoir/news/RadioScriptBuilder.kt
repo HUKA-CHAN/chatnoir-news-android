@@ -95,6 +95,12 @@ object RadioMetaText {
      */
     fun clean(text: String, sourceText: String = ""): String {
         var s = text
+        // ハングル等、日本語以外の文字体系が混ざった文は落とす（文字化け・読み上げ飛ばし対策）
+        val foreignScript = Regex("[\\u1100-\\u11FF\\u3130-\\u318F\\uAC00-\\uD7AF\\u0400-\\u04FF\\u0600-\\u06FF\\u0E00-\\u0E7F]")
+        if (foreignScript.containsMatchIn(s)) {
+            s = s.split(Regex("(?<=[。！？])")).filterNot { foreignScript.containsMatchIn(it) }.joinToString("")
+            s = s.replace(foreignScript, "")
+        }
         // 括弧付きの文字数表記（（約50文字）[50文字] など）
         s = Regex("[（(\\[【]\\s*(?:約\\s*)?[0-9０-９]+\\s*文字\\s*(?:程度|くらい|ぐらい|以内|前後)?\\s*[）)\\]】]")
             .replace(s) { m -> if (isInSource(m.value, sourceText)) m.value else "" }
@@ -117,6 +123,9 @@ object RadioMetaText {
         s = s.replace(Regex("、。"), "。")
         s = s.replace(Regex("([。！？])、"), "$1")
         s = s.replace(Regex("^[、。！？!?・…]+"), "")
+        // 除去で主語が消えて文頭に助詞だけ残った場合は助詞も落とす（「はい。には…」対策）
+        s = s.replace(Regex("(?<=[。！？])\\s*[はがをにへとも]+(?=[\\u3040-\\u30FF\\u4E00-\\u9FFF])"), "")
+        s = s.replace(Regex("^\\s*[はがをにへとも]+(?=[\\u3040-\\u30FF\\u4E00-\\u9FFF])"), "")
         return s.trim()
     }
 
@@ -205,8 +214,12 @@ object ScriptBuilder {
         Segment(HOST_F, "以上、AIお好みパーソナルラジオでした。また次回お会いしましょう。")
     )
 
-    fun themeIntro(theme: String): Segment =
-        Segment(HOST_F, "続いては、${theme}のニュースです。")
+    fun themeIntro(theme: String, first: Boolean = false): Segment =
+        if (first) {
+            Segment(HOST_F, "それでは、はじめに${theme}ニュースです。")
+        } else {
+            Segment(HOST_F, "続いては、${theme}のニュースです。")
+        }
 
     fun emptyNotice(): List<Segment> = listOf(
         Segment(HOST_M, "すみません、今回は新しいニュースを取得できませんでした。通信環境を確認して、もう一度お試しください。"),

@@ -273,10 +273,21 @@ class RadioActivity : AppCompatActivity() {
 
     /** 本文テキストを取る。本文キャッシュ優先、なければリーダーと同じ抽出で取得して保存する。 */
     private suspend fun fetchBodyText(item: RadioItem): String? = withContext(Dispatchers.IO) {
-        NewsCache.loadBody(this@RadioActivity, item.news.link)?.body?.takeIf { it.isNotBlank() }
-            ?: ArticleFetcher.fetchArticle(this@RadioActivity, item.news.link)?.also {
-                NewsCache.saveBody(this@RadioActivity, item.news.link, it)
-            }?.body?.takeIf { it.isNotBlank() }
+        // リーダーと同じく、要約ページ等で薄く取れた古いキャッシュは取り直す。
+        // 薄い本文のままだと台本が端折れてしまうため。
+        val cached = NewsCache.loadBody(this@RadioActivity, item.news.link)
+        val article = if (cached != null && cached.body.length >= 500) {
+            cached
+        } else {
+            val fetched = ArticleFetcher.fetchArticle(this@RadioActivity, item.news.link)
+            if (fetched != null && (cached == null || fetched.body.length > cached.body.length)) {
+                NewsCache.saveBody(this@RadioActivity, item.news.link, fetched)
+                fetched
+            } else {
+                cached ?: fetched
+            }
+        }
+        article?.body?.takeIf { it.isNotBlank() }
     }
 
     private fun startProgram() {
@@ -353,8 +364,14 @@ class RadioActivity : AppCompatActivity() {
             for ((itemIndex, item) in items.withIndex()) {
                 if (session != programSession) return@launch
                 if (item.channelName != currentChannel) {
+                    val firstChannel = currentChannel == null
                     currentChannel = item.channelName
-                    radio.enqueue(listOf(ScriptBuilder.themeIntro(item.channelName).copy(bgmChannel = item.channelName)))
+                    radio.enqueue(
+                        listOf(
+                            ScriptBuilder.themeIntro(item.channelName, firstChannel)
+                                .copy(bgmChannel = item.channelName)
+                        )
+                    )
                 }
                 var segments: List<Segment>? = null
                 if (llmReady) {
