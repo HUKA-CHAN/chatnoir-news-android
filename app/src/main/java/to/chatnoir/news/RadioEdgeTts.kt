@@ -65,6 +65,28 @@ class EdgeTts {
         isCancelled: () -> Boolean = { false }
     ): Boolean {
         val voice = if (speaker == ScriptBuilder.HOST_F) VOICE_FEMALE else VOICE_MALE
+        // 長い台詞は文単位に分けて合成し、MP3を連結する。
+        // 長文を一度に送ると合成が失敗して端末TTSに落ちることがあるため。
+        if (text.length > 120) {
+            val chunks = splitForTts(text, 120)
+            if (chunks.size > 1) {
+                val parts = mutableListOf<ByteArray>()
+                for (chunk in chunks) {
+                    if (isCancelled()) return false
+                    val tmp = File(outFile.parentFile, outFile.name + ".part")
+                    if (!synthesize(chunk, speaker, tmp, isCancelled)) return false
+                    parts += tmp.readBytes()
+                    tmp.delete()
+                }
+                return try {
+                    outFile.outputStream().use { out -> parts.forEach { out.write(it) } }
+                    true
+                } catch (e: Exception) {
+                    lastError = "音声ファイルの保存に失敗: ${e.message}"
+                    false
+                }
+            }
+        }
         var retried403 = false
         var retriedDns = false
         while (true) {
@@ -102,6 +124,38 @@ class EdgeTts {
             lastError = result.error ?: "音声合成に失敗しました"
             return false
         }
+    }
+
+    /** 文単位で [maxLen] 文字以下の塊に分ける。1文が長い場合は読点で分ける。 */
+    private fun splitForTts(text: String, maxLen: Int): List<String> {
+        val sentences = text.split(Regex("(?<=[。！？])")).filter { it.isNotBlank() }
+        val chunks = mutableListOf<String>()
+        var current = StringBuilder()
+        fun flush() {
+            if (current.isNotEmpty()) {
+                chunks += current.toString()
+                current = StringBuilder()
+            }
+        }
+        for (sentence in sentences) {
+            if (sentence.length > maxLen) {
+                flush()
+                var rest = sentence
+                while (rest.length > maxLen) {
+                    val cut = rest.lastIndexOf('、', maxLen).takeIf { it > maxLen / 2 } ?: maxLen
+                    chunks += rest.substring(0, cut + 1)
+                    rest = rest.substring(cut + 1)
+                }
+                if (rest.isNotBlank()) current.append(rest)
+            } else if (current.length + sentence.length > maxLen) {
+                flush()
+                current.append(sentence)
+            } else {
+                current.append(sentence)
+            }
+        }
+        flush()
+        return chunks
     }
 
     private class AttemptResult(
