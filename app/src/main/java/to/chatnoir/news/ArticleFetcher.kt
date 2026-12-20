@@ -66,8 +66,11 @@ object ArticleFetcher {
         if (GoogleNewsResolver.isGoogleNewsUrl(url)) {
             GoogleNewsResolver.resolve(context, url)?.let { candidates.add(it) }
         }
-        // Yahoo!ニュース pickup リンクは配信元記事へリダイレクト解決する（pureNews 統合）
+        // Yahoo!ニュース pickup は要約ページで、本文は /articles/ 側にある。
+        // pickup ページHTML内の記事リンクを拾ってそちらを優先する（pureNews 方式）。
+        // HTTPリダイレクトだけでは要約ページのままになる。
         if (url.contains("news.yahoo.co.jp/pickup/")) {
+            resolveYahooPickup(context, url)?.let { candidates.add(it) }
             NetClient.resolveRedirect(context, url)?.let { candidates.add(it) }
         }
         candidates.add(url)
@@ -76,6 +79,18 @@ object ArticleFetcher {
             if (article != null) return article
         }
         return null
+    }
+
+    private val YAHOO_ARTICLE_LINK = Regex("""https://news\.yahoo\.co\.jp/articles/[0-9a-fA-F]+""")
+
+    /** pickup ページHTMLから /articles/ リンクを取り出す。 */
+    private fun resolveYahooPickup(context: Context, pickupUrl: String): String? {
+        return try {
+            val html = String(NetClient.getBytes(context, pickupUrl, 512 * 1024), Charsets.UTF_8)
+            YAHOO_ARTICLE_LINK.find(html)?.value
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** ページの og:image を返す（サムネイル用）。取れなければ null。 */
@@ -153,6 +168,12 @@ object ArticleFetcher {
             ?.trim().orEmpty()
         // JSON-LD の articleBody（pureNews 統合）。script を消す前に拾う。
         val jsonLdParagraphs = extractJsonLdArticleBody(doc)
+        // Yahoo!ニュース記事は本文が埋め込みJSONの paragraphs に入っている（pureNews 方式）
+        val yahooParagraphs = if (url.contains("news.yahoo.co.jp/articles/")) {
+            extractYahooJsonParagraphs(doc)
+        } else {
+            emptyList()
+        }
         doc.select("script, style, nav, header, footer, aside, form, iframe, noscript, svg, button").remove()
         val root = pickContentRoot(doc.body() ?: return null)
 
@@ -216,11 +237,13 @@ object ArticleFetcher {
             }
         }
 
-        // DOM抽出が薄い場合は JSON-LD articleBody の方が長いときに差し替える
+        // DOM抽出が薄い場合は、JSON-LD / Yahoo埋め込みJSONのうち最も長いもので差し替える
         val domLength = paragraphs.sumOf { it.length }
-        val jsonLdLength = jsonLdParagraphs.sumOf { it.length }
+        val bestJson = listOf(jsonLdParagraphs, yahooParagraphs)
+            .maxByOrNull { it.sumOf { p -> p.length } } ?: emptyList()
+        val jsonLdLength = bestJson.sumOf { it.length }
         if (jsonLdLength > domLength && jsonLdLength >= 80) {
-            val formatted = JapaneseParagraphFormatter.format(jsonLdParagraphs)
+            val formatted = JapaneseParagraphFormatter.format(bestJson)
             // 画像ブロックは残し、テキストだけ JSON-LD 由来へ置き換える
             val imageBlocks = blocks.filterIsInstance<ArticleBlock.Image>()
             blocks.clear()
@@ -252,6 +275,32 @@ object ArticleFetcher {
         }
         val readTime = (cleaned.length / 450).coerceIn(1, 20)
         return Article(title, cleaned, url, blocks, readTime)
+    }
+
+    /**
+     * Yahoo!ニュース記事ページの埋め込みJSONから "paragraphs":[{"text":"..."}] を拾う。
+     * script内のJSON文字列を正規表現で走査し、JSONエスケープを戻して段落化する。
+     */
+    private fun extractYahooJsonParagraphs(doc: Document): List<String> {
+        val scripts = doc.select("script").joinToString("\n") { it.data() }
+        if (scripts.isEmpty()) return emptyList()
+        val paragraphsMatch = Regex(""""paragraphs"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
+            .find(scripts) ?: return emptyList()
+        val textRegex = Regex(""""text"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+        return textRegex.findAll(paragraphsMatch.groupValues[1])
+            .map { unescapeJson(it.groupValues[1]).trim() }
+            .filter { it.length >= MIN_FALLBACK_PARAGRAPH_CHARS && !isBoilerplate(it) }
+            .distinct()
+            .toList()
+    }
+
+    private fun unescapeJson(s: String): String {
+        if (!s.contains('\\')) return s
+        return try {
+            JSONTokener("\"" + s + "\"").nextValue() as? String ?: s
+        } catch (_: Exception) {
+            s.replace("\\n", "\n").replace("\\/", "/").replace("\\\"", "\"")
+        }
     }
 
     /** 定型文・会員誘導などのボイラープレート段落かどうか（pureNews 統合）。 */

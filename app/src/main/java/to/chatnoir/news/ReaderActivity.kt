@@ -221,10 +221,19 @@ class ReaderActivity : AppCompatActivity() {
         executor.execute {
             // 本文キャッシュがあればネットワーク取得をせず即表示する（ニュース記事は静的なため）。
             // なければ取得し、成功したら次回用にキャッシュへ保存する。
-            val article = NewsCache.loadBody(this, link)
-                ?: ArticleFetcher.fetchArticle(this, link)?.also {
-                    NewsCache.saveBody(this, link, it)
+            val cached = NewsCache.loadBody(this, link)
+            // 要約ページ等で薄く取れた古いキャッシュは、取り直して長ければ差し替える
+            val article = if (cached != null && cached.body.length >= 500) {
+                cached
+            } else {
+                val fetched = ArticleFetcher.fetchArticle(this, link)
+                if (fetched != null && (cached == null || fetched.body.length > cached.body.length)) {
+                    NewsCache.saveBody(this, link, fetched)
+                    fetched
+                } else {
+                    cached ?: fetched
                 }
+            }
             mainHandler.post {
                 progress.visibility = View.GONE
                 if (article == null) {
