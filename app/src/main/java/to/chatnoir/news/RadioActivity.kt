@@ -255,15 +255,18 @@ class RadioActivity : AppCompatActivity() {
         }
         val result = mutableListOf<RadioItem>()
         val seenLinks = mutableSetOf<String>()
-        val seenTitles = mutableSetOf<String>()
+        val seenTitles = mutableListOf<String>()
         for ((channel, items) in perChannel) {
             if (result.size >= MAX_ITEMS) break
             var taken = 0
             for (item in items) {
                 if (taken >= ITEMS_PER_CHANNEL || result.size >= MAX_ITEMS) break
-                val titleKey = item.title.replace(Regex("""[\s　]+"""), "")
-                if (titleKey.isEmpty() || !seenTitles.add(titleKey)) continue
+                // トップとカテゴリで同じ記事が重複することがある。
+                // リンク・見出しの完全一致だけでなく、媒体名サフィックスや
+                // 表記ゆれを吸収した類似判定でも弾く（先に出た方を残す）。
+                if (TitleDedup.isDuplicate(item.title, seenTitles)) continue
                 if (!seenLinks.add(item.link)) continue
+                seenTitles.add(item.title)
                 result.add(RadioItem(channel.name, item))
                 taken++
             }
