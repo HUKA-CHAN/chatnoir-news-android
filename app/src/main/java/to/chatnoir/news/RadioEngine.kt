@@ -43,7 +43,7 @@ class RadioEngine(
     private var mediaPlayer: MediaPlayer? = null
 
     /** トーク中のBGM（CureSynth移植コアで演奏）。発話中は音量を下げる。 */
-    private val bgm = RadioBgm()
+    private val bgm = RadioBgm(appContext)
     @Volatile
     var bgmEnabled: Boolean = true
 

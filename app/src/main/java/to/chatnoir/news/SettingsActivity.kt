@@ -1,6 +1,8 @@
 package to.chatnoir.news
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +18,34 @@ import androidx.appcompat.app.AppCompatActivity
 
 /** 設定画面: DNSモードの選択と、チャンネル管理への入口。 */
 class SettingsActivity : AppCompatActivity() {
+
+    private var pendingBgmChannel: String? = null
+    private val bgmLabels = mutableMapOf<String, TextView>()
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val channel = pendingBgmChannel ?: return
+        pendingBgmChannel = null
+        if (requestCode != REQUEST_BGM_MIDI || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
+        Prefs.setBgmMidi(this, channel, uri.toString(), displayName(uri))
+        refreshBgmLabel(channel)
+    }
+
+    private fun displayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) return c.getString(0) ?: uri.lastPathSegment ?: "選択済み"
+        }
+        return uri.lastPathSegment ?: "選択済み"
+    }
+
+    private fun refreshBgmLabel(channel: String) {
+        bgmLabels[channel]?.text = Prefs.bgmMidiName(this, channel) ?: "内蔵BGM"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -275,6 +305,83 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
 
+        column.addView(TextView(this).apply {
+            text = "カテゴリ別BGM（.mid）"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(TextView(this).apply {
+            text = "ラジオでカテゴリが変わったときに流すBGMを、.midファイルで指定できます。指定しないカテゴリは内蔵BGMが鳴ります。"
+            Ui.setTextSize(this, 13f)
+            setTextColor(Ui.TEXT_SUB)
+            typeface = AppFont.regular(this@SettingsActivity)
+        })
+        for (channel in Channels.ALL) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            row.addView(TextView(this).apply {
+                text = channel.name
+                Ui.setTextSize(this, 14f)
+                setTextColor(Ui.TEXT_MAIN)
+                typeface = AppFont.bold(this@SettingsActivity)
+                layoutParams = LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+            val label = TextView(this).apply {
+                Ui.setTextSize(this, 13f)
+                setTextColor(Ui.TEXT_SUB)
+                typeface = AppFont.regular(this@SettingsActivity)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            bgmLabels[channel.name] = label
+            row.addView(label)
+            refreshBgmLabel(channel.name)
+            row.addView(Button(this).apply {
+                text = "選択"
+                Ui.setTextSize(this, 13f)
+                typeface = AppFont.regular(this@SettingsActivity)
+                setOnClickListener {
+                    pendingBgmChannel = channel.name
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/midi", "audio/x-midi", "application/octet-stream"))
+                    }
+                    startActivityForResult(intent, REQUEST_BGM_MIDI)
+                }
+            })
+            row.addView(Button(this).apply {
+                text = "解除"
+                Ui.setTextSize(this, 13f)
+                typeface = AppFont.regular(this@SettingsActivity)
+                setOnClickListener {
+                    Prefs.setBgmMidi(this@SettingsActivity, channel.name, null, null)
+                    refreshBgmLabel(channel.name)
+                }
+            })
+            column.addView(row)
+        }
+
+        column.addView(TextView(this).apply {
+            text = "試作"
+            Ui.setTextSize(this, 16f)
+            setTextColor(Ui.NAVY)
+            typeface = AppFont.bold(this@SettingsActivity)
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        column.addView(Button(this).apply {
+            text = "CureSynth .mid再生（試作・テスト視聴用）"
+            Ui.setTextSize(this, 14f)
+            typeface = AppFont.regular(this@SettingsActivity)
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, MidiPlayerActivity::class.java))
+            }
+        })
+
         return ScrollView(this).apply {
             setBackgroundColor(Ui.BACKGROUND)
             layoutParams = ViewGroup.LayoutParams(
@@ -282,5 +389,9 @@ class SettingsActivity : AppCompatActivity() {
             )
             addView(column)
         }
+    }
+
+    companion object {
+        private const val REQUEST_BGM_MIDI = 7
     }
 }

@@ -35,6 +35,7 @@ object Prefs {
     private const val KEY_TEXT_SIZE = "text_size"
     private const val KEY_FILTER_PR = "filter_pr"
     private const val KEY_READER_THEME = "reader_theme"
+    private const val KEY_BGM_MIDI_PREFIX = "bgm_midi_"
 
     /** リーダー画面のテーマ（pureNews の ReaderThemeMode 相当）。 */
     enum class ReaderTheme(val label: String) {
@@ -105,6 +106,27 @@ object Prefs {
     fun setReaderTheme(context: Context, theme: ReaderTheme) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putString(KEY_READER_THEME, theme.name).apply()
+    }
+
+    /** カテゴリ別BGMの.midファイルURI（未指定はnull＝内蔵BGM）。 */
+    fun bgmMidiUri(context: Context, channelName: String): String? =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_BGM_MIDI_PREFIX + channelName, null)
+
+    fun bgmMidiName(context: Context, channelName: String): String? =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_BGM_MIDI_PREFIX + channelName + "_name", null)
+
+    fun setBgmMidi(context: Context, channelName: String, uri: String?, name: String?) {
+        val edit = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+        if (uri == null) {
+            edit.remove(KEY_BGM_MIDI_PREFIX + channelName)
+            edit.remove(KEY_BGM_MIDI_PREFIX + channelName + "_name")
+        } else {
+            edit.putString(KEY_BGM_MIDI_PREFIX + channelName, uri)
+            edit.putString(KEY_BGM_MIDI_PREFIX + channelName + "_name", name)
+        }
+        edit.apply()
     }
 
     fun channelsState(context: Context): String? =

@@ -55,6 +55,9 @@
         <activity
             android:name=".RadioActivity"
             android:exported="false" />
+        <activity
+            android:name=".MidiPlayerActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

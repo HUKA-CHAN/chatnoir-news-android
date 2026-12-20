@@ -1,6 +1,8 @@
 package to.chatnoir.news
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.net.Uri
 import android.media.AudioFormat
 import android.media.AudioTrack
 
@@ -11,7 +13,7 @@ import android.media.AudioTrack
  * カテゴリが変わったら [setStyle] で曲調を切り替える。
  * 演奏・レンダリングは専用スレッドで行い、音量はダッキング用に外から変える。
  */
-class RadioBgm {
+class RadioBgm(private val context: Context? = null) {
     @Volatile
     private var running = false
     private var thread: Thread? = null
@@ -30,13 +32,33 @@ class RadioBgm {
         thread = Thread({ runLoop() }, "radio-bgm").apply { isDaemon = true; start() }
     }
 
-    /** カテゴリ名に応じた曲調へ切り替える（次のチャンク境界で反映）。 */
+    /**
+     * カテゴリ名に応じたBGMへ切り替える（次のチャンク境界で反映）。
+     * そのカテゴリに.midが指定されていればそれをループ再生し、
+     * 指定がなければ内蔵の曲調を使う。
+     */
     fun setStyle(channelName: String) {
-        pendingStyle = styleFor(channelName)
+        val uri = context?.let { Prefs.bgmMidiUri(it, channelName) }
+        if (uri != null && context != null) {
+            Thread {
+                val loaded = try {
+                    val bytes = context.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readBytes() }
+                    if (bytes != null) {
+                        val parsed = MidiFile.parse(bytes)
+                        val events = parsed.events.map { Event(it.atMs * SAMPLE_RATE / 1000, it.bytes) }
+                        val loop = maxOf(parsed.durationMs * SAMPLE_RATE / 1000, SAMPLE_RATE.toLong())
+                        events to loop
+                    } else null
+                } catch (_: Exception) { null }
+                pendingSource = loaded ?: buildEvents(styleFor(channelName))
+            }.apply { isDaemon = true; start() }
+        } else {
+            pendingSource = buildEvents(styleFor(channelName))
+        }
     }
 
     @Volatile
-    private var pendingStyle: Style? = null
+    private var pendingSource: Pair<List<Event>, Long>? = null
 
     fun stop() {
         running = false
@@ -133,21 +155,18 @@ class RadioBgm {
             audioTrack.setVolume(volume)
             audioTrack.play()
 
-            var style = pendingStyle ?: styleFor("トップ")
-            pendingStyle = null
-            var (events, loopFrames) = buildEvents(style)
+            var (events, loopFrames) = pendingSource ?: buildEvents(styleFor("トップ"))
+            pendingSource = null
             val buffer = ShortArray(CHUNK_FRAMES * 2)
             var pos = 0L
             var eventIdx = 0
             while (running) {
-                val next = pendingStyle
-                if (next != null && next != style) {
-                    pendingStyle = null
-                    style = next
+                val next = pendingSource
+                if (next != null) {
+                    pendingSource = null
                     for (ch in 0..15) CureSynth.controlChange(ch, 123, 0)
-                    val built = buildEvents(style)
-                    events = built.first
-                    loopFrames = built.second
+                    events = next.first
+                    loopFrames = next.second
                     pos = 0
                     eventIdx = 0
                 }
