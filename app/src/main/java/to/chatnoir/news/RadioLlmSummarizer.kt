@@ -1,6 +1,7 @@
 package to.chatnoir.news
 
 import android.content.Context
+import android.os.StatFs
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -20,6 +21,7 @@ import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
 * LiteRT-LM 上の sarashina2.2-1b-instruct-v0.1（int4）で、記事本文を2人の掛け合い台本に変換する。
@@ -72,10 +74,17 @@ var backendName: String? = null
 private set
 
 companion object {
+// 上流でファイルが差し替わってもハッシュ検証と食い違わないよう、
+// 取得先は main ではなく検証済みリビジョンに固定する。
+// サイズとSHA-256は同リビジョンの litertlm_manifest.json の値。
 private const val MODEL_URL =
-"https://huggingface.co/litert-community/sarashina2.2-1b-instruct-v0.1/resolve/main/sarashina2.2-1b-instruct-v0.1_int4.litertlm"
+"https://huggingface.co/litert-community/sarashina2.2-1b-instruct-v0.1/resolve/13bf905d59041e0318a7458ee3e8d8632b31f443/sarashina2.2-1b-instruct-v0.1_int4.litertlm"
 private const val MODEL_FILE_NAME = "sarashina2.2-1b-int4.litertlm"
-private const val MODEL_MIN_BYTES = 850_000_000L
+private const val MODEL_EXPECTED_BYTES = 905_641_984L
+private const val MODEL_SHA256 =
+"6a68623f3e461508c92c436b48a38d5d13b27d177eeb79aebb93b24823a3026d"
+// ダウンロード後に端末が満杯にならないよう、モデル本体に加えて確保しておく余裕
+private const val MODEL_FREE_SPACE_MARGIN_BYTES = 100_000_000L
 private const val MAX_DIALOGUE_LINES = 8
 
 private val SYSTEM_INSTRUCTION = """
@@ -101,21 +110,44 @@ File(appContext.filesDir, "models/$MODEL_FILE_NAME")
 
 fun isModelReady(): Boolean {
 val f = modelFile()
-return f.exists() && f.length() > MODEL_MIN_BYTES
+// サイズが正式な値と一致するものだけを使う。途中まで・余分に書かれた
+// ファイルをエンジンに渡して初期化失敗を繰り返さないため。
+return f.exists() && f.length() == MODEL_EXPECTED_BYTES
 }
 
-/** モデルをダウンロードする。進捗は 0-100 のパーセントで通知する。 */
+/**
+* モデルをダウンロードする。進捗は 0-100 のパーセントで通知する。
+* 開始前に空き容量を確認し、受信しながらSHA-256を計算して、
+* サイズとハッシュが正式な値と一致した場合だけ本ファイルへ置き換える。
+* 失敗理由は lastError に残す（画面ログで原因が分かるように）。
+*/
 suspend fun downloadModel(onProgress: (Int) -> Unit): Boolean = withContext(Dispatchers.IO) {
 val target = modelFile()
 target.parentFile?.mkdirs()
 val part = File(target.parentFile, "$MODEL_FILE_NAME.part")
 try {
+// 約906MBを書き始めてから容量不足で落ちないよう、先に空きを確認する。
+// 既存の不完全なモデルがある場合は、置き換えで空く分も見込む。
+val existingBytes = if (target.exists()) target.length() else 0L
+val requiredBytes = MODEL_EXPECTED_BYTES + MODEL_FREE_SPACE_MARGIN_BYTES - existingBytes
+val availableBytes = StatFs(appContext.filesDir.absolutePath).availableBytes
+if (availableBytes < requiredBytes) {
+lastError = "AIモデルのダウンロードに必要な空き容量が足りません" +
+"（必要 約${requiredBytes / 1_000_000}MB / 空き 約${availableBytes / 1_000_000}MB）"
+return@withContext false
+}
 val conn = URL(MODEL_URL).openConnection() as HttpURLConnection
 conn.connectTimeout = 30000
 conn.readTimeout = 60000
 conn.instanceFollowRedirects = true
 conn.setRequestProperty("User-Agent", "ChatnoirNews/1.0 (Android)")
 val total = conn.contentLengthLong
+if (total > 0 && total != MODEL_EXPECTED_BYTES) {
+conn.disconnect()
+lastError = "AIモデルのサイズが想定と違うため中止しました（$total バイト）"
+return@withContext false
+}
+val digest = MessageDigest.getInstance("SHA-256")
 conn.inputStream.use { input ->
 part.outputStream().use { output ->
 val buffer = ByteArray(256 * 1024)
@@ -127,24 +159,45 @@ coroutineContext.ensureActive()
 val read = input.read(buffer)
 if (read < 0) break
 output.write(buffer, 0, read)
+digest.update(buffer, 0, read)
 downloaded += read
-if (total > 0) {
-val percent = (downloaded * 100 / total).toInt()
-if (percent!= lastPercent) {
-lastPercent = percent
-withContext(Dispatchers.Main) { onProgress(percent)}
+if (downloaded > MODEL_EXPECTED_BYTES) {
+throw IllegalStateException("受信サイズが想定を超えました")
 }
+val percent = (downloaded * 100 / MODEL_EXPECTED_BYTES).toInt()
+if (percent != lastPercent) {
+lastPercent = percent
+withContext(Dispatchers.Main) { onProgress(percent) }
 }
 }
 }
 }
 conn.disconnect()
-if (part.length() > MODEL_MIN_BYTES) {
-part.renameTo(target)
-isModelReady()
+val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+when {
+part.length() != MODEL_EXPECTED_BYTES -> {
+val receivedBytes = part.length()
+part.delete()
+lastError = "AIモデルのダウンロードが途中で終わりました（$receivedBytes バイト）"
+false
+}
+sha256 != MODEL_SHA256 -> {
+part.delete()
+lastError = "AIモデルのハッシュが一致しないため破棄しました"
+false
+}
+else -> {
+// 検証を通ったものだけを本ファイルにする。不完全な既存ファイルは置き換える。
+if (target.exists()) target.delete()
+if (part.renameTo(target) && isModelReady()) {
+lastError = null
+true
 } else {
 part.delete()
+lastError = "AIモデルの保存に失敗しました"
 false
+}
+}
 }
 } catch (e: CancellationException) {
 // キャンセルを握り潰すと停止後も番組処理が続いてしまうため、そのまま投げる
@@ -152,6 +205,7 @@ part.delete()
 throw e
 } catch (e: Exception) {
 part.delete()
+lastError = "AIモデルのダウンロード失敗: ${e.javaClass.simpleName}: ${e.message}"
 false
 }
 }

@@ -314,7 +314,10 @@ class RadioActivity : AppCompatActivity() {
                     statusText.text = "AIモデルをダウンロードしています（初回のみ・約1GB）… $percent%"
                 }
                 if (!modelReady) {
-                    appendLog("AIモデルのダウンロードに失敗したため、見出し紹介モードで放送します")
+                    appendLog(
+                        "AIモデルのダウンロードに失敗したため、見出し紹介モードで放送します" +
+                            (summarizer.lastError?.let { "（$it）" } ?: "")
+                    )
                 }
             }
             if (session != programSession) return@launch
