@@ -116,6 +116,9 @@ object RadioMetaText {
             .replace(s) { m -> if (isInSource(m.value, sourceText)) m.value else "" }
         // 演出・指示文らしい文を落とす
         s = dropMetaSentences(s)
+        // 主語などの名詞が抜けて歯抜けになった文を落とす
+        // （実機で「のや設備に問題が」「の安否が心配ね」「今回は本当にだったね」）
+        s = dropBrokenSentences(s)
         // 除去で生じた空白や句読点の浮きを整える
         s = s.replace(Regex("[ \\t　]+"), " ")
         s = s.replace(Regex("(?<=[\\u3040-\\u30FF\\u4E00-\\u9FFF]) (?=[\\u3040-\\u30FF\\u4E00-\\u9FFF])"), "")
@@ -150,6 +153,39 @@ object RadioMetaText {
         val sentences = Regex("[^。！？!?]+[。！？!?]?").findAll(text).map { it.value }.toList()
         if (sentences.isEmpty()) return text
         return sentences.filterNot { isMetaSentence(it) }.joinToString("")
+    }
+
+    /**
+     * 名詞が抜けて文法的に壊れた文だけを落とす。
+     * 小さいモデルは主語・目的語の名詞を落として助詞だけ残すことがある。
+     * 正当な言い回し（そのやり方、の順に、のちほど等）は壊さない。
+     * 全文が壊れている場合は元のまま返し、行ごとの判定に委ねる。
+     */
+    private fun dropBrokenSentences(text: String): String {
+        val sentences = Regex("[^。！？!?]+[。！？!?]?").findAll(text).map { it.value }.toList()
+        if (sentences.size <= 1) {
+            return if (sentences.any { isBrokenSentence(it) }) "" else text
+        }
+        val kept = sentences.filterNot { isBrokenSentence(it) }
+        return if (kept.isEmpty()) text else kept.joinToString("")
+    }
+
+    private fun isBrokenSentence(sentence: String): Boolean {
+        val t = sentence.trim()
+        if (t.isEmpty()) return true
+        // 「のや設備」型: 名詞が抜けて「のや」+漢字名詞になっている
+        // （「そのやり方」は のや+ひらがな なので当たらない）
+        if (Regex("のや[一-鿿]").containsMatchIn(t)) return true
+        // 「にの情報」「そうにの」型: 助詞の直後に「の」+漢字
+        if (Regex("[にをがへ]の[一-鿿]").containsMatchIn(t)) return true
+        // 「本当にだった」「でだった」型: 副詞・助詞の直後に「だった」
+        if (Regex("[にで]だった").containsMatchIn(t)) return true
+        // 文頭・読点直後の「の」+漢字+助詞（主語が抜けた形）。
+        // 「の順に」「のちほど」等の正当な言い回しは除く。
+        val validNo = listOf("順", "上", "後", "前", "間", "他", "通", "為", "様", "儘", "程", "癖", "所為", "陰")
+        val m = Regex("(?:^|、)の([一-鿿]{1,4}?)(?:が|は|を|に|へ|も)").find(t)
+        if (m != null && validNo.none { m.groupValues[1].startsWith(it) }) return true
+        return false
     }
 
     /** 1文が演出・指示文（裏台本）らしいかどうか。 */

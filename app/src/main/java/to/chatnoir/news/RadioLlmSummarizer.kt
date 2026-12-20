@@ -284,19 +284,33 @@ val seed = (item.news.title.hashCode() and Int.MAX_VALUE) % 100000
 val keyPoints = extractKeyPoints(item, bodyText, seed)
 // 要点抽出の間に停止されていたら、台本生成へ進まない
 if (!isSessionActive(session)) return@withContext null
-val prompt = buildDialoguePrompt(item, bodyText, keyPoints)
+// 実機で、前の記事（世論調査）の数字や話題が次の記事の台本へ
+// 繰り返し混入する症状が出た。小さいモデルはプロンプトだけでは
+// 止まらないため、生成後に「タイトルの語が台本に出るか」を検証し、
+// 外れていたら温度を下げ・要点なしで1回だけ作り直す。
+// それでも外れたらテンプレート紹介に落とす（混ざった台本より安全）。
+for (attempt in 0..1) {
+val prompt = buildDialoguePrompt(item, bodyText, if (attempt == 0) keyPoints else null)
 // 上限が小さいとダイチの長い台詞で枠を使い切り、最後の行（アカリ）が
 // 文の途中で切れる。1行の長さをプロンプトで抑えたうえで上限にも余裕を持たせる。
-val text = runGeneration(SYSTEM_INSTRUCTION, prompt, temperature = 0.7, maxOutputToken = 720, seed = seed + 1)
-?: return@withContext null
+val text = runGeneration(
+SYSTEM_INSTRUCTION, prompt,
+temperature = if (attempt == 0) 0.6 else 0.4,
+maxOutputToken = 720, seed = seed + 1 + attempt * 7919
+) ?: return@withContext null
 // 生成の間に停止・再開されていたら、古い番組の台本は捨てる
 if (!isSessionActive(session)) return@withContext null
 val parsed = parseDialogue(text, item.news.title + "\n" + bodyText)
-if (parsed == null) {
-lastError = "出力形式不一致（${text.length}文字）: " +
-text.replace("\n", " ").take(80)
+if (parsed != null && dialogueMatchesTitle(parsed, item.news.title)) {
+return@withContext parsed
 }
-parsed
+lastError = if (parsed == null) {
+"出力形式不一致（${text.length}文字）: " + text.replace("\n", " ").take(80)
+} else {
+"記事と台本の話題が一致しないため作り直し: 『${item.news.title.take(24)}』"
+}
+}
+null
 }
 }
 
@@ -362,9 +376,13 @@ ${bodyText.take(800)}
 """.trimIndent()
 val text = runGeneration(KEYPOINTS_INSTRUCTION, prompt, temperature = 0.3, maxOutputToken = 120, seed = seed)
 ?: return null
+val source = item.news.title + "\n" + bodyText
 val points = text.lines()
 .map { it.trim().trimStart('・', '-', ' ', '　').trim() }
 .filter { it.length in 8..60 }
+// 要点自体に他記事の数字が混ざると台本全体が引っ張られるため、
+// 記事に無い数字を含む要点は捨てる
+.filter { numbersIn(it).all { n -> n in normalizedNumbers(source) } }
 .take(3)
 return if (points.size >= 2) points else null
 }
@@ -399,6 +417,7 @@ $bodyForPrompt
   5行目 ダイチ：まだ触れていない、もう1つの事実の補足（別の事実が本文にない場合は、5・6行目を作らず4行で終えること。無理に言い換えて埋めないこと）
   6行目 アカリ：締めの一言（5行目を作った場合のみ）
 - 話者は必ず交互にすること。同じ話者が2行続くのは禁止
+- 主語や目的語の名詞を省略しすぎないこと。「のや設備」「の安否」のように名詞が抜けて助詞だけ残る文は禁止。誰が・何がどうしたかを名詞で明示すること
 - アカリの質問にダイチが答えていない台本は禁止。質問と無関係な話題を始めないこと
 - 同じ内容を言い換えて繰り返さないこと。同じ相槌や感想の言い回しを2回以上使わないこと
 - 要点と本文の具体的な内容（数字や固有名詞を2つ以上）を、会話の中で自然に触れること。タイトルの言い換えだけで済ませないこと
@@ -474,6 +493,10 @@ sourceText
 // 例文や他記事から漏れた話題の混入対策: 記事本文に無い固有名詞を含む行は落とす
 val leakedTerms = listOf("盛岡", "新幹線", "寝過ごし", "Camry", "カムリ")
 if (leakedTerms.any { it in cleanedJa && it !in sourceText }) continue
+// 他記事の混入は数字に一番はっきり出る（実機で世論調査の66.4%等が
+// 無関係な記事の台本へ繰り返し入った）。記事に無い数字を含む行は落とす。
+// 「3つ」「2人」のような1桁の数え方は言い換えで生じるため対象外。
+if (numbersIn(cleanedJa).any { it !in normalizedNumbers(sourceText) }) continue
 // 日本語が無く英字・記号だけの行や、英語主体になってしまった行は台詞として落とす
 // （「Indeed,'」のような断片を読み上げないため。固有名詞の多い行は日本語も多いので残る）
 val jpChars = cleanedJa.count { it in '぀'..'ヿ' || it in '一'..'鿿' }
@@ -521,6 +544,37 @@ segments.any { it.speaker == ScriptBuilder.HOST_F }
 return if (segments.size >= 2 && totalChars >= 40 && hasBothSpeakers) segments else null
 }
 
+
+/**
+ * 文中の「検証対象の数字」を正規化して取り出す。
+ * 小数・パーセント・2桁以上の整数が対象で、1桁の数え方は除く。
+ * 全角数字と桁区切りカンマは半角・なしに寄せる。
+ */
+private fun numbersIn(text: String): List<String> {
+val normalized = text.map { c -> if (c in '０'..'９') '0' + (c - '０') else c }.joinToString("")
+return Regex("""\d[\d,]*(?:\.\d+)?%?""").findAll(normalized)
+.map { it.value.replace(",", "").trimEnd('%') }
+.filter { it.length >= 2 }
+.toList()
+}
+
+/** 記事本文側の数字集合（照合用）。 */
+private fun normalizedNumbers(sourceText: String): Set<String> = numbersIn(sourceText).toSet()
+
+/**
+ * 台本がその記事の話題を話しているかの検証。
+ * タイトルから漢字・カタカナ・英字の語（2文字以上）を取り、
+ * どれか1つでも台本に出れば一致とみなす。タイトルから語が取れない
+ * 場合は検証不能として通す。
+ */
+private fun dialogueMatchesTitle(segments: List<Segment>, title: String): Boolean {
+val generic = setOf("ニュース", "記事", "速報", "最新", "話題", "注目")
+val keywords = Regex("[一-鿿]{2,}|[ァ-ヶー]{2,}|[A-Za-z]{2,}")
+.findAll(title).map { it.value }.filter { it !in generic }.toList()
+if (keywords.isEmpty()) return true
+val joined = segments.joinToString("") { it.text }
+return keywords.any { it in joined }
+}
 
 /**
  * 括弧書きを整理する。ト書き（（笑顔で）（うなずきながら）等）だけ除去し、
